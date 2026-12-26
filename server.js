@@ -1,10 +1,21 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+let APP_VERSION = process.env.APP_VERSION || '1.1.0';
+try {
+  const pkgRaw = await fs.readFile(path.join(__dirname, 'package.json'), 'utf8');
+  const pkg = JSON.parse(pkgRaw);
+  if (pkg.version) APP_VERSION = pkg.version;
+} catch {
+  // Keep default version
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -17,6 +28,8 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon'
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.css', '.json', '.webmanifest', '.svg']);
 
 const ALLOWED_STATIC_FILES = new Map([
   ['/', 'index.html'],
@@ -50,7 +63,7 @@ const server = http.createServer(async (req, res) => {
 
   if (pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ status: 'ok' }));
+    res.end(JSON.stringify({ status: 'ok', version: APP_VERSION }));
     return;
   }
 
@@ -70,18 +83,42 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const content = await fs.readFile(fullPath);
-    const cacheControl =
-      ext === '.html' || ext === '.webmanifest' || ext === '.json'
-        ? 'no-cache'
-        : 'public, max-age=3600';
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': cacheControl
-    });
-    if (req.method === 'HEAD') {
+    const etag = `"${crypto.createHash('sha1').update(content).digest('hex').slice(0, 16)}"`;
+    const isMutable = ext === '.html' || ext === '.webmanifest' || ext === '.json';
+    const hasVersionQuery = reqUrl.searchParams.has('v');
+    const cacheControl = isMutable
+      ? 'no-cache'
+      : hasVersionQuery
+        ? 'public, max-age=86400'
+        : 'public, max-age=300, must-revalidate';
+
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
       res.end();
+      return;
+    }
+
+    const headers = {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': cacheControl,
+      ETag: etag,
+      Vary: 'Accept-Encoding'
+    };
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const shouldGzip =
+      COMPRESSIBLE_EXTS.has(ext) && content.length > 512 && acceptEncoding.includes('gzip');
+
+    if (shouldGzip) {
+      const zipped = gzipSync(content, { level: 6 });
+      headers['Content-Encoding'] = 'gzip';
+      headers['Content-Length'] = String(zipped.length);
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? undefined : zipped);
     } else {
-      res.end(content);
+      headers['Content-Length'] = String(content.length);
+      res.writeHead(200, headers);
+      res.end(req.method === 'HEAD' ? undefined : content);
     }
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

@@ -153,11 +153,17 @@ export function compressPhotoForFirestore(file) {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
 
-        let quality = 0.72;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        let quality = 0.74;
+        let dataUrl = canvas.toDataURL('image/webp', quality);
+        let mime = 'image/webp';
+        if (!dataUrl.startsWith('data:image/webp')) {
+          mime = 'image/jpeg';
+          quality = 0.72;
+          dataUrl = canvas.toDataURL(mime, quality);
+        }
         while (dataUrl.length > 220000 && quality > 0.35) {
           quality -= 0.1;
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          dataUrl = canvas.toDataURL(mime, quality);
         }
         if (dataUrl.length > 235000) {
           reject(new Error('Fotka je príliš veľká aj po zmenšení.'));

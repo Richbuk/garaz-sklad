@@ -5,11 +5,13 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   setDoc,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 import {
   auth,
@@ -21,7 +23,7 @@ import {
   OperationType,
   signInWithGoogle,
   signOutUser
-} from './firebase.js';
+} from './firebase.js?v=1.1.0';
 import {
   CATEGORIES,
   compressPhotoForFirestore,
@@ -183,7 +185,7 @@ function attachGarageSubcollections(garageId) {
   const locsPath = `garages/${garageId}/locations`;
 
   unsubItems = onSnapshot(
-    collection(db, 'garages', garageId, 'materials'),
+    query(collection(db, 'garages', garageId, 'materials'), limit(500)),
     (snap) => {
       state.items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       state.lastError = null;
@@ -201,7 +203,7 @@ function attachGarageSubcollections(garageId) {
   );
 
   unsubLocations = onSnapshot(
-    collection(db, 'garages', garageId, 'locations'),
+    query(collection(db, 'garages', garageId, 'locations'), limit(100)),
     (snap) => {
       state.locations = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -1317,6 +1319,8 @@ function downloadBlob(blob, filename) {
 
 function exportJson() {
   const payload = {
+    schemaVersion: 1,
+    appVersion: '1.1.0',
     garage: getActiveGarage()?.name || 'Garáž',
     exportedAt: new Date().toISOString(),
     locations: getLocationNames(),
@@ -1325,6 +1329,84 @@ function exportJson() {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   downloadBlob(blob, `garaz-drevo-${new Date().toISOString().slice(0, 10)}.json`);
   showToast('Záloha JSON bola stiahnutá.');
+}
+
+async function importJsonBackup(file) {
+  const user = await requireSignedIn();
+  if (!user || !state.activeGarageId) return;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    showToast('Vybraný súbor nie je platný JSON.', true);
+    return;
+  }
+
+  const items = Array.isArray(parsed?.items) ? parsed.items : null;
+  if (!items) {
+    showToast('Neplatný formát zálohy: chýba pole items.', true);
+    return;
+  }
+
+  const garageId = state.activeGarageId;
+  const now = Date.now();
+  const email = user.email || '';
+  const ops = [];
+
+  if (Array.isArray(parsed.locations)) {
+    const existingLocs = new Set(state.locations.map((l) => l.name));
+    for (const locName of parsed.locations) {
+      const clean = String(locName || '').trim().slice(0, 100);
+      if (clean && !existingLocs.has(clean)) {
+        existingLocs.add(clean);
+        ops.push({
+          ref: doc(collection(db, 'garages', garageId, 'locations')),
+          data: { name: clean, createdByUid: user.uid, createdAt: now }
+        });
+      }
+    }
+  }
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || !item.title) continue;
+    const itemId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : null;
+    const ref = itemId
+      ? doc(db, 'garages', garageId, 'materials', itemId)
+      : doc(collection(db, 'garages', garageId, 'materials'));
+    const { id: _ignored, ...rest } = item;
+    ops.push({
+      ref,
+      data: {
+        ...rest,
+        updatedByEmail: email,
+        createdByUid: rest.createdByUid || user.uid,
+        updatedAt: now,
+        createdAt: rest.createdAt || now
+      }
+    });
+  }
+
+  if (ops.length === 0) {
+    showToast('Záloha neobsahuje žiadne položky na obnovenie.', true);
+    return;
+  }
+
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        batch.set(op.ref, op.data, { merge: true });
+      }
+      await batch.commit();
+    }
+    closeModal('modal-export');
+    showToast(`Záloha obnovená (${items.length} položiek).`);
+  } catch (err) {
+    showToast('Nepodarilo sa obnoviť zálohu.', true);
+    handleFirestoreError(err, OperationType.WRITE, `garages/${garageId}/materials`);
+  }
 }
 
 function exportCsv() {
@@ -1471,9 +1553,11 @@ function bindEvents() {
   });
   document.getElementById('btn-reset-filters').addEventListener('click', resetFilters);
 
+  let searchTimer;
   document.getElementById('search-input').addEventListener('input', (e) => {
     state.filters.search = e.target.value;
-    renderContent();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderContent, 120);
   });
   document.getElementById('filter-shape').addEventListener('change', (e) => {
     state.filters.shape = e.target.value;
@@ -1747,7 +1831,13 @@ function bindEvents() {
 
   // Export modal actions
   document.getElementById('btn-export-json').addEventListener('click', exportJson);
+  document.getElementById('input-import-json').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) await importJsonBackup(file);
+  });
   document.getElementById('btn-export-csv').addEventListener('click', exportCsv);
+  document.getElementById('btn-print-quick').addEventListener('click', printTable);
   document.getElementById('btn-print').addEventListener('click', () => {
     closeModal('modal-export');
     printTable();
