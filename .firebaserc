@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "garaz-sklad-2026",
+    "production": "garaz-sklad-2026"
+  }
+}

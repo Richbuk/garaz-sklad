@@ -1,11 +1,12 @@
 {
-  "apiKey": "AIzaSyAcIz6wc-Z_a8egKMWjcJo0bvPU9bUrvpk",
-  "appId": "1:1098192828900:web:543b323fac0a1c7576aff1",
-  "authDomain": "ornate-composition-7tpdm.firebaseapp.com",
-  "messagingSenderId": "1098192828900",
-  "projectId": "ornate-composition-7tpdm",
-  "projectNumber": "1098192828900",
-  "storageBucket": "ornate-composition-7tpdm.firebasestorage.app",
+  "apiKey": "AIzaSyDUENb73ozDzyHht8p5Tni7IlgnZJpRpGA",
+  "appId": "1:75616664209:web:eab86a411ccc2b8f459d30",
+  "authDomain": "garaz-sklad-2026.firebaseapp.com",
+  "measurementId": "G-LLEB3HGE3C",
+  "messagingSenderId": "75616664209",
+  "projectId": "garaz-sklad-2026",
+  "projectNumber": "75616664209",
+  "storageBucket": "garaz-sklad-2026.firebasestorage.app",
   "version": "2",
-  "firestoreDatabaseId": "garaz-drevo-db"
+  "firestoreDatabaseId": "garaz-sklad-db"
 }
