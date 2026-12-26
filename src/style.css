@@ -1312,9 +1312,18 @@ table.inv-table tbody tr:hover {
     print-color-adjust: exact;
   }
 
-  .print-sheet-sub {
+  .print-sheet-table .sub {
     font-size: 10px;
     color: #475569;
+  }
+
+  .print-sheet-table .mono {
+    font-family: ui-monospace, monospace;
+    white-space: nowrap;
+  }
+
+  .print-sheet-table .bold {
+    font-weight: 700;
   }
 
   .app-shell {

@@ -1881,51 +1881,47 @@ function printTable() {
     })
     .join('');
 
-  const html = `<!DOCTYPE html>
-<html lang="sk"><head><meta charset="utf-8"><title>${escapeHtml(garageName)}</title>
-<style>
-  @page { size: A4 landscape; margin: 10mm; }
-  body { font-family: Arial, sans-serif; color: #000; background: #fff; margin: 0; font-size: 11px; }
-  h2 { margin: 0 0 2px; font-size: 16px; }
-  .meta { margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid #000; font-size: 11px; color: #333; }
-  table { width: 100%; border-collapse: collapse; }
-  thead { display: table-header-group; }
-  tr { break-inside: avoid; page-break-inside: avoid; }
-  th, td { border: 1px solid #bbb; padding: 4px 7px; text-align: left; vertical-align: top; }
-  th { background: #f1f5f9; font-weight: 700; }
-  .sub { font-size: 10px; color: #444; }
-  .mono { font-family: monospace; white-space: nowrap; }
-  .bold { font-weight: 700; }
-</style></head>
-<body>
-  <h2>${escapeHtml(garageName)}</h2>
-  <div class="meta">Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}</div>
-  <table>
-    <thead><tr><th>Materiál / názov</th><th>Stav</th><th>Prierez</th><th>Dĺžka</th><th>Ks</th><th>Miesto v garáži</th><th>Poznámka</th></tr></thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>
-</body></html>`;
+  const sheet = document.getElementById('print-sheet');
+  if (!sheet) {
+    window.print();
+    return;
+  }
 
-  const oldFrame = document.getElementById('garaz-print-frame');
-  if (oldFrame) oldFrame.remove();
+  sheet.innerHTML = `
+    <div class="print-table-header">
+      <h2>${escapeHtml(garageName)}</h2>
+      <div class="print-table-meta dim-num">
+        Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}
+      </div>
+    </div>
+    <table class="print-sheet-table">
+      <thead>
+        <tr>
+          <th>Materiál / názov</th>
+          <th>Stav</th>
+          <th>Prierez</th>
+          <th>Dĺžka</th>
+          <th>Ks</th>
+          <th>Miesto v garáži</th>
+          <th>Poznámka</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  `;
 
-  const frame = document.createElement('iframe');
-  frame.id = 'garaz-print-frame';
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
-  document.body.appendChild(frame);
-
-  const doc = frame.contentDocument || frame.contentWindow.document;
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  const win = frame.contentWindow;
+  let cleaned = false;
   const cleanup = () => {
-    setTimeout(() => frame.remove(), 500);
+    if (cleaned) return;
+    cleaned = true;
+    window.removeEventListener('afterprint', cleanup);
+    document.body.classList.remove('printing-table');
+    sheet.innerHTML = '';
   };
-  win.addEventListener('afterprint', cleanup, { once: true });
-  win.focus();
-  win.print();
+
+  window.addEventListener('afterprint', cleanup);
+  document.body.classList.add('printing-table');
+  window.print();
 }
 
 if (!redirected) {
