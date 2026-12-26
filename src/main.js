@@ -1855,33 +1855,86 @@ function printTable() {
     return;
   }
 
-  const prevView = state.view;
-  let restored = false;
+  const sheet = document.getElementById('print-sheet');
+  if (!sheet) {
+    window.print();
+    return;
+  }
 
-  const restore = () => {
-    if (restored) return;
-    restored = true;
-    window.removeEventListener('afterprint', restore);
+  const garage = getActiveGarage();
+  const garageName = garage ? garage.name : 'Garáž — Evidencia materiálu';
+  const totalPieces = items.reduce((a, b) => a + (Number(b.qty) || 0), 0);
+  const totalMeters = items.reduce(
+    (a, b) => a + ((Number(b.lengthCm) || 0) * (Number(b.qty) || 0)) / 100,
+    0
+  );
+  const printedAt = new Date().toLocaleString('sk-SK', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+  const metersLabel = `${totalMeters.toFixed(1).replace('.', ',')} m`;
+
+  sheet.innerHTML = `
+    <div class="print-table-header">
+      <h2>${escapeHtml(garageName)}</h2>
+      <div class="print-table-meta dim-num">
+        Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}
+      </div>
+    </div>
+    <table class="print-sheet-table">
+      <thead>
+        <tr>
+          <th>Materiál / názov</th>
+          <th>Stav</th>
+          <th>Prierez</th>
+          <th>Dĺžka</th>
+          <th>Ks</th>
+          <th>Miesto v garáži</th>
+          <th>Poznámka</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map((item) => {
+            const cond = getConditionInfo(item.condition);
+            return `
+              <tr>
+                <td>
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <div class="print-sheet-sub">${escapeHtml(item.material)} · ${escapeHtml(getCategoryLabel(item.category))}</div>
+                </td>
+                <td>${escapeHtml(cond.short)}</td>
+                <td class="dim-num" style="font-family:ui-monospace,monospace;white-space:nowrap">${escapeHtml(formatCrossSection(item))}</td>
+                <td class="dim-num" style="font-family:ui-monospace,monospace;white-space:nowrap">${escapeHtml(formatLength(item.lengthCm))}</td>
+                <td class="dim-num" style="font-weight:700;white-space:nowrap">${item.qty} ks</td>
+                <td>
+                  <div>${escapeHtml(item.location)}</div>
+                  ${item.locationNote ? `<div class="print-sheet-sub">${escapeHtml(item.locationNote)}</div>` : ''}
+                </td>
+                <td>${item.notes ? escapeHtml(item.notes) : ''}</td>
+              </tr>
+            `;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    window.removeEventListener('afterprint', cleanup);
     document.body.classList.remove('printing-table');
-    if (prevView !== 'table') {
-      state.view = prevView;
-      renderAll();
-    }
+    sheet.innerHTML = '';
   };
 
-  window.addEventListener('afterprint', restore);
+  window.addEventListener('afterprint', cleanup);
   document.body.classList.add('printing-table');
-
-  if (state.view !== 'table') {
-    state.view = 'table';
-  }
-  renderContent();
-
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      window.print();
-    });
-  });
+  window.print();
 }
 
 if (!redirected) {

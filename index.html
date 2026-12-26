@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/src/style.css?v=1.1.0" />
+  <link rel="stylesheet" href="/src/style.css?v=1.1.1" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -189,7 +189,7 @@
 
     <footer class="app-footer no-print">
       <span>Garáž — Evidencia materiálu</span>
-      <span class="dim-num">v1.1.0</span>
+      <span class="dim-num">v1.1.1</span>
     </footer>
   </div>
 
@@ -417,6 +417,9 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/src/main.js?v=1.1.0"></script>
+  <!-- Dedicated lightweight print container (no base64 photos, instant dialog) -->
+  <div id="print-sheet" class="print-only" aria-hidden="true"></div>
+
+  <script type="module" src="/src/main.js?v=1.1.1"></script>
 </body>
 </html>

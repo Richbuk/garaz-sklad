@@ -1270,10 +1270,51 @@ table.inv-table tbody tr:hover {
     font-size: 11px;
   }
 
-  body.printing-table .topbar,
-  body.printing-table .stats-grid,
-  body.printing-table .results-bar {
+  body.printing-table #app {
     display: none !important;
+  }
+
+  body.printing-table #print-sheet {
+    display: block !important;
+    width: 100%;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .print-sheet-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+
+  .print-sheet-table thead {
+    display: table-header-group;
+  }
+
+  .print-sheet-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-sheet-table th,
+  .print-sheet-table td {
+    border: 1px solid #cbd5e1;
+    padding: 5px 8px;
+    text-align: left;
+    vertical-align: top;
+    color: #000 !important;
+  }
+
+  .print-sheet-table th {
+    background: #f1f5f9 !important;
+    font-weight: 700;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-sheet-sub {
+    font-size: 10px;
+    color: #475569;
   }
 
   .app-shell {
@@ -1288,6 +1329,10 @@ table.inv-table tbody tr:hover {
     border-radius: 0 !important;
     background: #fff !important;
     box-shadow: none !important;
+  }
+
+  .table-thumb {
+    display: none !important;
   }
 
   table.inv-table {
@@ -1308,7 +1353,7 @@ table.inv-table tbody tr:hover {
   table.inv-table th,
   table.inv-table td {
     border: 1px solid #cbd5e1;
-    padding: 6px 8px;
+    padding: 5px 8px;
     color: #000 !important;
   }
 
@@ -1317,13 +1362,6 @@ table.inv-table tbody tr:hover {
     font-weight: 700;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
-  }
-
-  .table-thumb {
-    width: 32px;
-    height: 32px;
-    border-color: #cbd5e1;
-    background: #f8fafc;
   }
 
   .cond-chip {
