@@ -1,0 +1,225 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection garages/{garageId} (deterministic ID: 'garage-' + ownerId):
+//     name: string (1..80), ownerId: string (immutable, 1..128), ownerEmail: string (immutable, valid email),
+//     memberEmails: list<string> (1..10 unique valid emails, includes ownerEmail),
+//     createdAt: number (immutable, > 0), updatedAt: number (>= createdAt)
+// - Subcollection garages/{garageId}/materials/{materialId}:
+//     title: string (1..120), category: enum, material: string (1..80), condition: enum (unused/used/offcut/treated),
+//     shape: enum, widthMm: number (0..10000], heightMm?: number (0..10000], wallMm?: number (0..500],
+//     lengthCm: number (0..5000], qty: number [0..10000], location: string (1..100),
+//     locationNote?: string (<= 160), notes?: string (<= 500), photos: list<string> (0..3 compressed JPEG/PNG/WebP data URLs <= 240KB each),
+//     createdByUid: string (immutable, 1..128), updatedByEmail: string (valid email matching caller),
+//     createdAt: number (immutable, > 0), updatedAt: number (>= createdAt)
+// - Subcollection garages/{garageId}/locations/{locationId}:
+//     name: string (1..100), createdByUid: string (immutable, 1..128), createdAt: number (immutable, > 0)
+//
+// Access Matrix:
+// - garages/{garageId}:
+//     get: caller checking non-existent deterministic own garage ('garage-' + auth.uid), or existing garage owner / verified member
+//     list: owner (ownerId == auth.uid) or verified member (auth.token.email in memberEmails)
+//     create: verified signed-in user for own deterministic ID ('garage-' + auth.uid; ownerId == auth.uid, ownerEmail == auth.token.email, memberEmails == [auth.token.email])
+//     update: owner only (ownerId, ownerEmail, createdAt immutable; ownerEmail must remain in memberEmails)
+//     delete: owner only
+// - garages/{garageId}/materials/{materialId}:
+//     get, list, delete: parent garage owner or verified member
+//     create: parent garage member (createdByUid == auth.uid, updatedByEmail == auth.token.email)
+//     update: parent garage member (createdByUid and createdAt immutable, updatedByEmail == auth.token.email)
+// - garages/{garageId}/locations/{locationId}:
+//     get, list, delete: parent garage owner or verified member
+//     create: parent garage member (createdByUid == auth.uid)
+//     update: parent garage member (createdByUid and createdAt immutable)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0
+        && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 254
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidPhotoString(p) {
+      return p is string
+        && p.size() >= 30
+        && p.size() <= 240000
+        && p.matches("^data:image/(jpeg|jpg|png|webp);base64,.*");
+    }
+
+    function isValidPhotosList(photos) {
+      return photos is list
+        && photos.size() <= 3
+        && (photos.size() < 1 || isValidPhotoString(photos[0]))
+        && (photos.size() < 2 || isValidPhotoString(photos[1]))
+        && (photos.size() < 3 || isValidPhotoString(photos[2]));
+    }
+
+    function isValidMemberEmailAt(emails, idx) {
+      return emails.size() <= idx || isValidEmail(emails[idx]);
+    }
+
+    function isValidMemberEmails(emails, ownerEmail) {
+      return emails is list
+        && emails.size() >= 1
+        && emails.size() <= 10
+        && isValidMemberEmailAt(emails, 0)
+        && isValidMemberEmailAt(emails, 1)
+        && isValidMemberEmailAt(emails, 2)
+        && isValidMemberEmailAt(emails, 3)
+        && isValidMemberEmailAt(emails, 4)
+        && isValidMemberEmailAt(emails, 5)
+        && isValidMemberEmailAt(emails, 6)
+        && isValidMemberEmailAt(emails, 7)
+        && isValidMemberEmailAt(emails, 8)
+        && isValidMemberEmailAt(emails, 9)
+        && emails.toSet().size() == emails.size()
+        && ownerEmail in emails;
+    }
+
+    function isValidGarage(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'ownerEmail', 'memberEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'ownerId', 'ownerEmail', 'memberEmails', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidEmail(data.ownerEmail)
+        && isValidMemberEmails(data.memberEmails, data.ownerEmail)
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    function isGarageMember(garageId) {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/garages/$(garageId))
+        && (
+          get(/databases/$(database)/documents/garages/$(garageId)).data.ownerId == request.auth.uid
+          || request.auth.token.email in get(/databases/$(database)/documents/garages/$(garageId)).data.memberEmails
+        );
+    }
+
+    function isValidMaterial(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'material', 'condition', 'shape',
+          'widthMm', 'lengthCm', 'qty', 'location', 'photos',
+          'createdByUid', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'category', 'material', 'condition', 'shape',
+          'widthMm', 'heightMm', 'wallMm', 'lengthCm', 'qty',
+          'location', 'locationNote', 'notes', 'photos',
+          'createdByUid', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.category in ['hranoly', 'dosky', 'profily', 'platne', 'gulatina', 'ostatne']
+        && data.material is string && data.material.size() >= 1 && data.material.size() <= 80
+        && data.condition in ['unused', 'used', 'offcut', 'treated']
+        && data.shape in ['square_beam', 'rect_beam', 'board', 'sheet', 'l_profile', 'u_profile', 'hollow_box', 't_profile', 'round', 'other']
+        && data.widthMm is number && data.widthMm > 0 && data.widthMm <= 10000
+        && (!('heightMm' in data) || (data.heightMm is number && data.heightMm > 0 && data.heightMm <= 10000))
+        && (!('wallMm' in data) || (data.wallMm is number && data.wallMm > 0 && data.wallMm <= 500))
+        && data.lengthCm is number && data.lengthCm > 0 && data.lengthCm <= 5000
+        && data.qty is number && data.qty >= 0 && data.qty <= 10000
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 100
+        && (!('locationNote' in data) || (data.locationNote is string && data.locationNote.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && isValidPhotosList(data.photos)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && isValidEmail(data.updatedByEmail)
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt >= data.createdAt;
+    }
+
+    function isValidLocation(data) {
+      return data.keys().hasAll(['name', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['name', 'createdByUid', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    match /garages/{garageId} {
+      allow get: if isAuthenticated()
+        && (
+          (resource == null && garageId == 'garage-' + request.auth.uid)
+          || (
+            resource != null
+            && (
+              resource.data.ownerId == request.auth.uid
+              || (hasVerifiedEmail() && request.auth.token.email in resource.data.memberEmails)
+            )
+          )
+        );
+
+      allow list: if isAuthenticated()
+        && (
+          resource.data.ownerId == request.auth.uid
+          || (hasVerifiedEmail() && request.auth.token.email in resource.data.memberEmails)
+        );
+
+      allow create: if hasVerifiedEmail()
+        && garageId == 'garage-' + request.auth.uid
+        && isValidGarage(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.memberEmails == [request.auth.token.email];
+
+      allow update: if hasVerifiedEmail()
+        && resource.data.ownerId == request.auth.uid
+        && isValidGarage(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'ownerEmail', 'createdAt']);
+
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+
+      match /materials/{materialId} {
+        allow get, list: if isGarageMember(garageId);
+
+        allow create: if isGarageMember(garageId)
+          && isValidMaterial(request.resource.data)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.updatedByEmail == request.auth.token.email;
+
+        allow update: if isGarageMember(garageId)
+          && isValidMaterial(request.resource.data)
+          && areImmutableFieldsUnchanged(['createdByUid', 'createdAt'])
+          && request.resource.data.updatedByEmail == request.auth.token.email;
+
+        allow delete: if isGarageMember(garageId);
+      }
+
+      match /locations/{locationId} {
+        allow get, list: if isGarageMember(garageId);
+
+        allow create: if isGarageMember(garageId)
+          && isValidLocation(request.resource.data)
+          && request.resource.data.createdByUid == request.auth.uid;
+
+        allow update: if isGarageMember(garageId)
+          && isValidLocation(request.resource.data)
+          && areImmutableFieldsUnchanged(['createdByUid', 'createdAt']);
+
+        allow delete: if isGarageMember(garageId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

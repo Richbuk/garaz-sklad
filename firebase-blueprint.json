@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "Garage": {
+      "title": "Garage",
+      "description": "A shared garage workspace owned by one user and optionally shared with family members (e.g. brother on iPhone) via verified Google email addresses.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name of the garage workspace",
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the garage owner",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Email address of the garage owner",
+          "maxLength": 254
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "List of verified Google email addresses allowed to read and edit this garage inventory (includes ownerEmail)",
+          "items": {
+            "type": "string",
+            "maxLength": 254
+          },
+          "maxItems": 10
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when created"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when last updated"
+        }
+      },
+      "required": ["name", "ownerId", "ownerEmail", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "MaterialItem": {
+      "title": "MaterialItem",
+      "description": "A stored piece or bundle of unused, used, or offcut wood, beams, profiles, boards, or sheets in the garage.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short descriptive name of the material",
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Material category identifier",
+          "enum": ["hranoly", "dosky", "profily", "platne", "gulatina", "ostatne"]
+        },
+        "material": {
+          "type": "string",
+          "description": "Wood species or material type (e.g. Smrek, Dub, Hliník, OSB 3)",
+          "maxLength": 80
+        },
+        "condition": {
+          "type": "string",
+          "description": "Usage condition of the stored piece",
+          "enum": ["unused", "used", "offcut", "treated"]
+        },
+        "shape": {
+          "type": "string",
+          "description": "Cross-section shape identifier",
+          "enum": ["square_beam", "rect_beam", "board", "sheet", "l_profile", "u_profile", "hollow_box", "t_profile", "round", "other"]
+        },
+        "widthMm": {
+          "type": "number",
+          "description": "Width or diameter in millimeters"
+        },
+        "heightMm": {
+          "type": "number",
+          "description": "Height or thickness in millimeters (optional for round profiles)"
+        },
+        "wallMm": {
+          "type": "number",
+          "description": "Wall thickness in millimeters for hollow/L/U/T profiles (optional)"
+        },
+        "lengthCm": {
+          "type": "number",
+          "description": "Length in centimeters"
+        },
+        "qty": {
+          "type": "number",
+          "description": "Number of pieces currently in stock"
+        },
+        "location": {
+          "type": "string",
+          "description": "Storage zone name inside the garage",
+          "maxLength": 100
+        },
+        "locationNote": {
+          "type": "string",
+          "description": "Exact position detail within the storage zone",
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "description": "Additional notes about defects, origin, or finish",
+          "maxLength": 500
+        },
+        "photos": {
+          "type": "array",
+          "description": "Up to 3 compressed JPEG data URLs captured from phone camera or gallery",
+          "items": {
+            "type": "string",
+            "maxLength": 240000
+          },
+          "maxItems": 3
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the member who created this entry",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "description": "Email of the member who last updated this entry",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when created"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when last updated"
+        }
+      },
+      "required": ["title", "category", "material", "condition", "shape", "widthMm", "lengthCm", "qty", "location", "photos", "createdByUid", "updatedByEmail", "createdAt", "updatedAt"]
+    },
+    "GarageLocation": {
+      "title": "GarageLocation",
+      "description": "A named storage zone inside the garage (e.g. shelf, ceiling rafters, wall rack).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Zone display name",
+          "maxLength": 100
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of member who added this location",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when created"
+        }
+      },
+      "required": ["name", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/garages/{garageId}": {
+      "schema": "Garage",
+      "description": "Shared garage workspaces accessible by owner and invited Google email members"
+    },
+    "/garages/{garageId}/materials/{materialId}": {
+      "schema": "MaterialItem",
+      "description": "Stored wood, beams, profiles, boards, and sheets belonging to a garage"
+    },
+    "/garages/{garageId}/locations/{locationId}": {
+      "schema": "GarageLocation",
+      "description": "Custom storage zones belonging to a garage"
+    }
+  }
+}

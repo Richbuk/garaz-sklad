@@ -1,0 +1,1801 @@
+import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where
+} from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isEmbeddedIframe,
+  isPopupFallbackError,
+  normalizeLocalhostUrl,
+  OperationType,
+  signInWithGoogle,
+  signOutUser
+} from './firebase.js';
+import {
+  CATEGORIES,
+  compressPhotoForFirestore,
+  CONDITIONS,
+  DEFAULT_LOCATIONS,
+  escapeHtml,
+  formatCrossSection,
+  formatLength,
+  getCategoryLabel,
+  getConditionInfo,
+  getShapeInfo,
+  MATERIAL_SUGGESTIONS,
+  SHAPES,
+  shapeSvg,
+  technicalPreviewHtml
+} from './schema.js';
+
+const { redirected, standaloneUrl } = normalizeLocalhostUrl();
+
+const state = {
+  user: null,
+  authReady: false,
+  authFallbackUrl: isEmbeddedIframe() ? standaloneUrl.toString() : null,
+  garages: [],
+  activeGarageId: null,
+  items: [],
+  locations: [],
+  view: 'cards',
+  filtersOpen: false,
+  filters: {
+    search: '',
+    category: '',
+    condition: '',
+    shape: '',
+    material: '',
+    location: '',
+    minLen: '',
+    minW: '',
+    maxW: '',
+    minH: '',
+    inStockOnly: true,
+    sort: 'updated'
+  },
+  formPhotos: [],
+  lastError: null
+};
+
+let unsubGarages = null;
+let unsubItems = null;
+let unsubLocations = null;
+let ensuringGarage = false;
+
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = isError ? 'var(--danger)' : 'var(--border)';
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+}
+
+function getActiveGarage() {
+  return state.garages.find((g) => g.id === state.activeGarageId) || null;
+}
+
+function getLocationNames() {
+  const fromDb = state.locations.map((l) => l.name);
+  const fromItems = state.items.map((i) => i.location).filter(Boolean);
+  const base = fromDb.length > 0 ? fromDb : DEFAULT_LOCATIONS;
+  return Array.from(new Set([...base, ...fromItems]));
+}
+
+// ============================================================
+// Auth & Firestore Subscriptions (strictly gated on auth state)
+// ============================================================
+async function requireSignedIn() {
+  if (auth.currentUser) {
+    if (!state.activeGarageId) {
+      await ensureDefaultGarage(auth.currentUser);
+    }
+    return auth.currentUser;
+  }
+  try {
+    const user = await signInWithGoogle();
+    if (!user) return null;
+    state.authFallbackUrl = null;
+    await ensureDefaultGarage(user);
+    return user;
+  } catch (err) {
+    if (isPopupFallbackError(err)) {
+      state.authFallbackUrl = standaloneUrl.toString();
+      renderBanners();
+      showToast('Otvor stránku priamo v prehliadači pre prihlásenie cez Google.', true);
+    } else {
+      showToast('Prihlásenie cez Google zlyhalo. Skús znova.', true);
+    }
+    return null;
+  }
+}
+
+async function ensureDefaultGarage(user) {
+  if (!user || !user.email || ensuringGarage) return;
+  if (state.garages.length > 0) return;
+
+  ensuringGarage = true;
+  const garageId = `garage-${user.uid}`;
+  const garageRef = doc(db, 'garages', garageId);
+  const now = Date.now();
+  const userEmail = user.email;
+
+  try {
+    const existingSnap = await getDoc(garageRef);
+    if (!existingSnap.exists()) {
+      await setDoc(garageRef, {
+        name: 'Moja garáž',
+        ownerId: user.uid,
+        ownerEmail: userEmail,
+        memberEmails: [userEmail],
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+    state.activeGarageId = garageId;
+    attachGarageSubcollections(garageId);
+  } catch (err) {
+    state.lastError = 'Nepodarilo sa pripraviť pracovný priestor garáže.';
+    renderBanners();
+    handleFirestoreError(err, OperationType.WRITE, `garages/${garageId}`);
+  } finally {
+    ensuringGarage = false;
+  }
+}
+
+function cleanupSubcollections() {
+  if (unsubItems) {
+    unsubItems();
+    unsubItems = null;
+  }
+  if (unsubLocations) {
+    unsubLocations();
+    unsubLocations = null;
+  }
+}
+
+function cleanupAllListeners() {
+  if (unsubGarages) {
+    unsubGarages();
+    unsubGarages = null;
+  }
+  cleanupSubcollections();
+}
+
+function attachGarageSubcollections(garageId) {
+  cleanupSubcollections();
+  if (!garageId || !auth.currentUser) return;
+
+  const itemsPath = `garages/${garageId}/materials`;
+  const locsPath = `garages/${garageId}/locations`;
+
+  unsubItems = onSnapshot(
+    collection(db, 'garages', garageId, 'materials'),
+    (snap) => {
+      state.items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.lastError = null;
+      renderAll();
+    },
+    (err) => {
+      state.lastError = 'Chyba pri načítaní materiálu z garáže.';
+      renderBanners();
+      try {
+        handleFirestoreError(err, OperationType.LIST, itemsPath);
+      } catch {
+        // Error logged structurally
+      }
+    }
+  );
+
+  unsubLocations = onSnapshot(
+    collection(db, 'garages', garageId, 'locations'),
+    (snap) => {
+      state.locations = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'sk'));
+      renderAll();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, locsPath);
+      } catch {
+        // Error logged structurally
+      }
+    }
+  );
+}
+
+function startAuthListener() {
+  onAuthStateChanged(auth, (user) => {
+    cleanupAllListeners();
+    state.user = user;
+    state.authReady = true;
+    state.lastError = null;
+
+    if (!user || !user.email) {
+      state.garages = [];
+      state.activeGarageId = null;
+      state.items = [];
+      state.locations = [];
+      renderAll();
+      return;
+    }
+
+    const userEmail = user.email;
+    const garagesQuery = query(
+      collection(db, 'garages'),
+      where('memberEmails', 'array-contains', userEmail)
+    );
+
+    unsubGarages = onSnapshot(
+      garagesQuery,
+      (snap) => {
+        state.garages = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+        if (state.garages.length === 0) {
+          ensureDefaultGarage(user).catch(() => {});
+          return;
+        }
+
+        const stillExists = state.garages.some((g) => g.id === state.activeGarageId);
+        if (!stillExists) {
+          state.activeGarageId = state.garages[0].id;
+          attachGarageSubcollections(state.activeGarageId);
+        }
+        renderAll();
+      },
+      (err) => {
+        state.lastError = 'Nepodarilo sa načítať zdieľané garáže.';
+        renderBanners();
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'garages');
+        } catch {
+          // Error logged structurally
+        }
+      }
+    );
+
+    renderAll();
+  });
+}
+
+// ============================================================
+// Filtering & Sorting
+// ============================================================
+function getFilteredItems() {
+  const f = state.filters;
+  const q = f.search.trim().toLowerCase();
+
+  const list = state.items.filter((item) => {
+    if (f.inStockOnly && (Number(item.qty) || 0) <= 0) return false;
+    if (f.category && item.category !== f.category) return false;
+    if (f.condition && item.condition !== f.condition) return false;
+    if (f.shape && item.shape !== f.shape) return false;
+    if (f.material && (item.material || '').toLowerCase() !== f.material.toLowerCase()) return false;
+    if (f.location && item.location !== f.location) return false;
+
+    if (f.minLen !== '' && (Number(item.lengthCm) || 0) < Number(f.minLen)) return false;
+    if (f.minW !== '' && (Number(item.widthMm) || 0) < Number(f.minW)) return false;
+    if (f.maxW !== '' && (Number(item.widthMm) || 0) > Number(f.maxW)) return false;
+    if (f.minH !== '' && (Number(item.heightMm) || 0) < Number(f.minH)) return false;
+
+    if (q) {
+      const hay = [
+        item.title,
+        item.material,
+        item.location,
+        item.locationNote,
+        item.notes,
+        getCategoryLabel(item.category),
+        getConditionInfo(item.condition).label,
+        getShapeInfo(item.shape).label,
+        formatCrossSection(item),
+        `${item.lengthCm}cm`,
+        `${item.widthMm}x${item.heightMm || ''}`
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  list.sort((a, b) => {
+    switch (f.sort) {
+      case 'length-desc': return (b.lengthCm || 0) - (a.lengthCm || 0);
+      case 'length-asc': return (a.lengthCm || 0) - (b.lengthCm || 0);
+      case 'location': return (a.location || '').localeCompare(b.location || '', 'sk');
+      case 'qty-desc': return (b.qty || 0) - (a.qty || 0);
+      default: return (b.updatedAt || 0) - (a.updatedAt || 0);
+    }
+  });
+
+  return list;
+}
+
+function countAdvancedFilters() {
+  const f = state.filters;
+  let c = 0;
+  if (f.shape) c++;
+  if (f.material) c++;
+  if (f.location) c++;
+  if (f.minLen !== '') c++;
+  if (f.minW !== '') c++;
+  if (f.maxW !== '') c++;
+  if (f.minH !== '') c++;
+  if (!f.inStockOnly) c++;
+  return c;
+}
+
+// ============================================================
+// Rendering
+// ============================================================
+function renderAll() {
+  renderHeader();
+  renderBanners();
+  renderStats();
+  renderPills();
+  renderFilterSelects();
+  renderViewTabs();
+  renderContent();
+}
+
+function renderHeader() {
+  const authLabel = document.getElementById('btn-auth-label');
+  const switcher = document.getElementById('garage-switcher');
+  const subtitle = document.getElementById('header-subtitle');
+
+  if (state.user) {
+    const shortName = state.user.displayName || state.user.email || 'Účet';
+    authLabel.textContent = `Odhlásiť (${shortName.split(' ')[0]})`;
+  } else {
+    authLabel.textContent = 'Prihlásiť sa cez Google';
+  }
+
+  if (state.garages.length > 1) {
+    switcher.classList.remove('hidden');
+    switcher.innerHTML = state.garages
+      .map(
+        (g) =>
+          `<option value="${escapeHtml(g.id)}" ${g.id === state.activeGarageId ? 'selected' : ''}>${escapeHtml(g.name)}</option>`
+      )
+      .join('');
+    subtitle.textContent = `${getActiveGarage()?.memberEmails?.length || 1} členov`;
+  } else {
+    switcher.classList.add('hidden');
+    const active = getActiveGarage();
+    subtitle.textContent = active
+      ? `${active.name} · ${active.memberEmails?.length || 1} ${(active.memberEmails?.length || 1) === 1 ? 'člen' : 'členovia'}`
+      : 'Drevo, hranoly, profily a dosky';
+  }
+}
+
+function renderBanners() {
+  const area = document.getElementById('banner-area');
+  const parts = [];
+
+  if (state.authFallbackUrl && !state.user) {
+    parts.push(`
+      <div class="banner banner-warn">
+        <span>Prihlasovacie okno bolo blokované alebo beží vo vloženom náhľade. Otvor aplikáciu priamo v prehliadači:</span>
+        <a class="btn btn-primary btn-sm" href="${escapeHtml(state.authFallbackUrl)}" target="_blank" rel="noopener noreferrer">Open in Browser to Sign In</a>
+      </div>
+    `);
+  }
+
+  if (state.lastError) {
+    parts.push(`
+      <div class="banner banner-error" role="alert">
+        <span>${escapeHtml(state.lastError)}</span>
+      </div>
+    `);
+  }
+
+  area.innerHTML = parts.join('');
+}
+
+function renderStats() {
+  const active = state.items.filter((i) => (Number(i.qty) || 0) > 0);
+  const totalPieces = active.reduce((a, i) => a + (Number(i.qty) || 0), 0);
+  const totalMeters = active.reduce((a, i) => a + ((Number(i.lengthCm) || 0) * (Number(i.qty) || 0)) / 100, 0);
+  const usedLocs = new Set(active.map((i) => i.location).filter(Boolean)).size;
+
+  document.getElementById('stat-entries').textContent = String(active.length);
+  document.getElementById('stat-pieces').textContent = `${totalPieces} ks`;
+  document.getElementById('stat-length').textContent = `${totalMeters.toFixed(1).replace('.', ',')} m`;
+  document.getElementById('stat-locations').textContent = String(usedLocs);
+}
+
+function renderPills() {
+  const catWrap = document.getElementById('category-pills');
+  const condWrap = document.getElementById('condition-pills');
+
+  const stockItems = state.items.filter((i) => !state.filters.inStockOnly || (Number(i.qty) || 0) > 0);
+
+  const catCounts = {};
+  stockItems.forEach((i) => {
+    catCounts[i.category] = (catCounts[i.category] || 0) + 1;
+  });
+
+  catWrap.innerHTML =
+    `<button type="button" data-cat="" class="pill ${state.filters.category === '' ? 'active' : ''}">Všetko <span class="pill-count dim-num">(${stockItems.length})</span></button>` +
+    CATEGORIES.map(
+      (c) =>
+        `<button type="button" data-cat="${c.id}" class="pill ${state.filters.category === c.id ? 'active' : ''}">${escapeHtml(c.label)} <span class="pill-count dim-num">(${catCounts[c.id] || 0})</span></button>`
+    ).join('');
+
+  catWrap.querySelectorAll('[data-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.filters.category = btn.dataset.cat;
+      renderAll();
+    });
+  });
+
+  const condCounts = {};
+  stockItems.forEach((i) => {
+    condCounts[i.condition] = (condCounts[i.condition] || 0) + 1;
+  });
+
+  condWrap.innerHTML =
+    `<button type="button" data-cond="" class="pill ${state.filters.condition === '' ? 'active' : ''}">Všetky stavy</button>` +
+    CONDITIONS.map(
+      (c) =>
+        `<button type="button" data-cond="${c.id}" class="pill ${state.filters.condition === c.id ? 'active' : ''}">${escapeHtml(c.short)} <span class="pill-count dim-num">(${condCounts[c.id] || 0})</span></button>`
+    ).join('');
+
+  condWrap.querySelectorAll('[data-cond]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.filters.condition = btn.dataset.cond;
+      renderAll();
+    });
+  });
+
+  const badge = document.getElementById('active-filter-badge');
+  const count = countAdvancedFilters();
+  badge.textContent = String(count);
+  badge.classList.toggle('hidden', count === 0);
+}
+
+function renderFilterSelects() {
+  const shapeSel = document.getElementById('filter-shape');
+  const matSel = document.getElementById('filter-material');
+  const locSel = document.getElementById('filter-location');
+
+  shapeSel.innerHTML =
+    '<option value="">Všetky tvary</option>' +
+    SHAPES.map(
+      (s) => `<option value="${s.id}" ${state.filters.shape === s.id ? 'selected' : ''}>${escapeHtml(s.label)}</option>`
+    ).join('');
+
+  const mats = Array.from(new Set(state.items.map((i) => i.material).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b, 'sk')
+  );
+  matSel.innerHTML =
+    '<option value="">Všetky materiály</option>' +
+    mats
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m)}" ${state.filters.material === m ? 'selected' : ''}>${escapeHtml(m)}</option>`
+      )
+      .join('');
+
+  const locs = getLocationNames();
+  locSel.innerHTML =
+    '<option value="">Všetky miesta</option>' +
+    locs
+      .map(
+        (l) =>
+          `<option value="${escapeHtml(l)}" ${state.filters.location === l ? 'selected' : ''}>${escapeHtml(l)}</option>`
+      )
+      .join('');
+}
+
+function renderViewTabs() {
+  ['cards', 'locations', 'table'].forEach((v) => {
+    const btn = document.getElementById(`view-${v}`);
+    if (!btn) return;
+    const active = state.view === v;
+    btn.setAttribute('aria-selected', String(active));
+    btn.classList.toggle('active', active);
+  });
+}
+
+function renderItemCard(item) {
+  const photos = Array.isArray(item.photos) ? item.photos : [];
+  const hasPhoto = photos.length > 0;
+  const outOfStock = (Number(item.qty) || 0) <= 0;
+  const cond = getConditionInfo(item.condition);
+
+  return `
+    <article data-open-detail="${escapeHtml(item.id)}" class="item-card ${outOfStock ? 'out-of-stock' : ''}">
+      <div class="card-media">
+        ${hasPhoto ? `<img src="${escapeHtml(photos[0])}" alt="${escapeHtml(item.title)}" loading="lazy" />` : technicalPreviewHtml(item)}
+        <span class="media-tag media-tag-left">${escapeHtml(getCategoryLabel(item.category))}</span>
+        <span class="media-tag media-tag-right dim-num ${outOfStock ? 'media-tag-danger' : ''}">${outOfStock ? 'Minuté (0 ks)' : `${item.qty} ks`}</span>
+        ${photos.length > 1 ? `<span class="media-tag media-tag-bottom dim-num">${photos.length} fotky</span>` : ''}
+      </div>
+
+      <div class="card-body">
+        <div>
+          <div class="card-title-row">
+            <h3 class="card-title">${escapeHtml(item.title)}</h3>
+            <span class="cond-chip cond-${escapeHtml(cond.id)}">${escapeHtml(cond.short)}</span>
+          </div>
+          <div class="card-meta">${escapeHtml(item.material)} · ${escapeHtml(getShapeInfo(item.shape).label)}</div>
+        </div>
+
+        <div class="dims-strip">
+          <div>
+            <div class="dim-label">Prierez</div>
+            <div class="dim-val dim-num">${escapeHtml(formatCrossSection(item))}</div>
+          </div>
+          <div>
+            <div class="dim-label">Dĺžka</div>
+            <div class="dim-val dim-num">${escapeHtml(formatLength(item.lengthCm))}</div>
+          </div>
+        </div>
+
+        <div class="loc-row">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+          <div>
+            <div class="loc-name">${escapeHtml(item.location)}</div>
+            ${item.locationNote ? `<div class="loc-note">${escapeHtml(item.locationNote)}</div>` : ''}
+          </div>
+        </div>
+
+        ${item.notes ? `<p class="card-notes">${escapeHtml(item.notes)}</p>` : ''}
+
+        <div class="card-actions no-print" data-stop-prop="1">
+          <div class="qty-group">
+            <button type="button" data-qty-delta="-1" data-id="${escapeHtml(item.id)}" class="qty-btn" title="Odpočítať 1 ks">−</button>
+            <button type="button" data-qty-delta="1" data-id="${escapeHtml(item.id)}" class="qty-btn" title="Pridať 1 ks">+</button>
+            <button type="button" data-open-cut="${escapeHtml(item.id)}" class="btn btn-secondary btn-sm">Odrezať</button>
+          </div>
+          <button type="button" data-edit-item="${escapeHtml(item.id)}" class="btn btn-secondary btn-sm">Upraviť</button>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderContent() {
+  const container = document.getElementById('content-area');
+  const summary = document.getElementById('results-summary');
+  const syncStatus = document.getElementById('sync-status');
+
+  if (!state.authReady) {
+    summary.textContent = 'Načítavam...';
+    syncStatus.innerHTML = '';
+    container.innerHTML = '';
+    return;
+  }
+
+  if (!state.user) {
+    summary.textContent = 'Pre uloženie a zdieľanie medzi telefónmi sa prihlás';
+    syncStatus.innerHTML = '<span class="status-dot warn"></span><span>Neprihlásený</span>';
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9.5L12 4l9 5.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"/><path d="M7 14h10"/><path d="M7 18h10"/><path d="M12 10v10"/></svg>
+        </div>
+        <h2>Evidencia dreva, hranolov, profilov a dosiek v garáži</h2>
+        <p>Pridávaj nepoužité aj použité drevo s presnými rozmermi, tvarom prierezu, miestom v garáži a fotkou z mobilu. Po prihlásení sa zoznam automaticky synchronizuje medzi tvojím Androidom a bratovým iPhonom.</p>
+        <div class="empty-actions">
+          <button type="button" id="welcome-signin-btn" class="btn btn-primary">Prihlásiť sa cez Google</button>
+          <button type="button" id="welcome-add-btn" class="btn btn-secondary">+ Pridať prvý kus</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('welcome-signin-btn').addEventListener('click', () => requireSignedIn());
+    document.getElementById('welcome-add-btn').addEventListener('click', () => openItemModal(null));
+    return;
+  }
+
+  syncStatus.innerHTML = `<span class="status-dot online"></span><span>Zosynchronizované · ${escapeHtml(state.user.email || '')}</span>`;
+
+  const items = getFilteredItems();
+  summary.textContent =
+    items.length === 1
+      ? 'Nájdená 1 položka'
+      : items.length >= 2 && items.length <= 4
+        ? `Nájdené ${items.length} položky`
+        : `Nájdených ${items.length} položiek`;
+
+  if (state.items.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </div>
+        <h2>Garáž je zatiaľ prázdna</h2>
+        <p>Pridaj prvý hranol, dosku, profil alebo platňu — vrátane fotky a presného miesta uloženia. V tlačidle <strong>Zdieľať</strong> môžeš pridať bratov Google e-mail, aby videl a dopĺňal rovnakú garáž zo svojho iPhonu.</p>
+        <div class="empty-actions">
+          <button type="button" id="empty-first-add" class="btn btn-primary">+ Pridať prvý kus</button>
+          <button type="button" id="empty-share-btn" class="btn btn-secondary">Zdieľať garáž s bratom</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('empty-first-add').addEventListener('click', () => openItemModal(null));
+    document.getElementById('empty-share-btn').addEventListener('click', () => openShareModal());
+    return;
+  }
+
+  if (items.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <h2>Žiadny materiál nevyhovuje filtrom</h2>
+        <p>Skús uvoľniť filter rozmerov alebo stavu (nepoužité / použité) alebo pridaj nový kus.</p>
+        <div class="empty-actions">
+          <button type="button" id="empty-reset-btn" class="btn btn-secondary">Zrušiť filtre</button>
+          <button type="button" id="empty-add-btn" class="btn btn-primary">+ Pridať kus</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('empty-reset-btn').addEventListener('click', resetFilters);
+    document.getElementById('empty-add-btn').addEventListener('click', () => openItemModal(null));
+    return;
+  }
+
+  if (state.view === 'cards') {
+    container.innerHTML = `<div class="cards-grid">${items.map(renderItemCard).join('')}</div>`;
+  } else if (state.view === 'locations') {
+    const grouped = new Map();
+    items.forEach((item) => {
+      const loc = item.location || 'Nezaradené miesto';
+      if (!grouped.has(loc)) grouped.set(loc, []);
+      grouped.get(loc).push(item);
+    });
+
+    container.innerHTML = `<div class="location-groups">${Array.from(grouped.entries())
+      .map(([loc, locItems]) => {
+        const pieces = locItems.reduce((a, b) => a + (Number(b.qty) || 0), 0);
+        return `
+          <section class="location-section">
+            <div class="location-header">
+              <div class="location-header-left">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--primary)"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                <h2>${escapeHtml(loc)}</h2>
+              </div>
+              <span class="subtitle dim-num">${locItems.length} pol. · ${pieces} ks</span>
+            </div>
+            <div class="cards-grid">${locItems.map(renderItemCard).join('')}</div>
+          </section>
+        `;
+      })
+      .join('')}</div>`;
+  } else {
+    const garage = getActiveGarage();
+    const garageName = garage ? garage.name : 'Garáž — Evidencia materiálu';
+    const totalPieces = items.reduce((a, b) => a + (Number(b.qty) || 0), 0);
+    const totalMeters = items.reduce(
+      (a, b) => a + ((Number(b.lengthCm) || 0) * (Number(b.qty) || 0)) / 100,
+      0
+    );
+    const printedAt = new Date().toLocaleString('sk-SK', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    const metersLabel = `${totalMeters.toFixed(1).replace('.', ',')} m`;
+
+    container.innerHTML = `
+      <div class="table-toolbar no-print">
+        <span class="table-toolbar-meta dim-num">${items.length} pol. · ${totalPieces} ks · ${metersLabel}</span>
+        <button id="btn-print-table-inline" type="button" class="btn btn-secondary btn-sm">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
+          <span>Vytlačiť tabuľku</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <div class="print-table-header print-only">
+          <h2>${escapeHtml(garageName)}</h2>
+          <div class="print-table-meta dim-num">
+            Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}
+          </div>
+        </div>
+        <table class="inv-table">
+          <thead>
+            <tr>
+              <th>Materiál / názov</th>
+              <th>Stav</th>
+              <th>Prierez</th>
+              <th>Dĺžka</th>
+              <th>Ks</th>
+              <th>Miesto v garáži</th>
+              <th class="no-print">Akcie</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items
+              .map((item) => {
+                const photos = Array.isArray(item.photos) ? item.photos : [];
+                const cond = getConditionInfo(item.condition);
+                return `
+                  <tr data-open-detail="${escapeHtml(item.id)}">
+                    <td>
+                      <div class="table-title-cell">
+                        <div class="table-thumb">
+                          ${photos[0] ? `<img src="${escapeHtml(photos[0])}" alt="" />` : `<span style="color:var(--primary)">${shapeSvg(item.shape, 24)}</span>`}
+                        </div>
+                        <div>
+                          <div style="font-weight:700">${escapeHtml(item.title)}</div>
+                          <div class="subtitle">${escapeHtml(item.material)} · ${escapeHtml(getCategoryLabel(item.category))}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td><span class="cond-chip cond-${escapeHtml(cond.id)}">${escapeHtml(cond.short)}</span></td>
+                    <td class="dim-num" style="font-family:ui-monospace,monospace;font-weight:600">${escapeHtml(formatCrossSection(item))}</td>
+                    <td class="dim-num" style="font-family:ui-monospace,monospace;font-weight:600">${escapeHtml(formatLength(item.lengthCm))}</td>
+                    <td class="dim-num" style="font-weight:700">${item.qty} ks</td>
+                    <td>
+                      <div style="font-weight:600">${escapeHtml(item.location)}</div>
+                      ${item.locationNote ? `<div class="subtitle">${escapeHtml(item.locationNote)}</div>` : ''}
+                    </td>
+                    <td class="no-print" data-stop-prop="1" style="white-space:nowrap">
+                      <button type="button" data-open-cut="${escapeHtml(item.id)}" class="btn btn-secondary btn-sm">Odrezať</button>
+                      <button type="button" data-edit-item="${escapeHtml(item.id)}" class="btn btn-secondary btn-sm">Upraviť</button>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  bindContentEvents(container);
+}
+
+function bindContentEvents(container) {
+  const inlinePrintBtn = container.querySelector('#btn-print-table-inline');
+  if (inlinePrintBtn) {
+    inlinePrintBtn.addEventListener('click', printTable);
+  }
+
+  container.querySelectorAll('[data-stop-prop]').forEach((el) => {
+    el.addEventListener('click', (e) => e.stopPropagation());
+  });
+
+  container.querySelectorAll('[data-open-detail]').forEach((el) => {
+    el.addEventListener('click', () => openDetailModal(el.dataset.openDetail));
+  });
+
+  container.querySelectorAll('[data-edit-item]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const item = state.items.find((i) => i.id === el.dataset.editItem);
+      if (item) openItemModal(item);
+    });
+  });
+
+  container.querySelectorAll('[data-open-cut]').forEach((el) => {
+    el.addEventListener('click', () => openCutModal(el.dataset.openCut));
+  });
+
+  container.querySelectorAll('[data-qty-delta]').forEach((el) => {
+    el.addEventListener('click', async () => {
+      const user = await requireSignedIn();
+      if (!user || !state.activeGarageId) return;
+      const item = state.items.find((i) => i.id === el.dataset.id);
+      if (!item) return;
+      const nextQty = Math.max(0, (Number(item.qty) || 0) + Number(el.dataset.qtyDelta));
+      const itemPath = `garages/${state.activeGarageId}/materials/${item.id}`;
+      try {
+        await updateDoc(doc(db, 'garages', state.activeGarageId, 'materials', item.id), {
+          qty: nextQty,
+          updatedByEmail: (user.email || ''),
+          updatedAt: Date.now()
+        });
+      } catch (err) {
+        showToast('Nepodarilo sa upraviť počet kusov.', true);
+        handleFirestoreError(err, OperationType.UPDATE, itemPath);
+      }
+    });
+  });
+}
+
+// ============================================================
+// Item Modal (Add / Edit)
+// ============================================================
+function populateStaticOptions() {
+  document.getElementById('field-category').innerHTML = CATEGORIES.map(
+    (c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`
+  ).join('');
+
+  document.getElementById('field-condition').innerHTML = CONDITIONS.map(
+    (c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`
+  ).join('');
+
+  document.getElementById('materials-datalist').innerHTML = MATERIAL_SUGGESTIONS.map(
+    (m) => `<option value="${escapeHtml(m)}"></option>`
+  ).join('');
+}
+
+function renderLocationSelect(selectedLoc = '') {
+  const sel = document.getElementById('field-location');
+  const locs = Array.from(new Set([...getLocationNames(), ...(selectedLoc ? [selectedLoc] : [])]));
+  sel.innerHTML = locs
+    .map((l) => `<option value="${escapeHtml(l)}" ${l === selectedLoc ? 'selected' : ''}>${escapeHtml(l)}</option>`)
+    .join('');
+}
+
+function renderShapePicker(selectedShape) {
+  const picker = document.getElementById('shape-picker');
+  document.getElementById('field-shape').value = selectedShape;
+  picker.innerHTML = SHAPES.map(
+    (s) => `
+      <button type="button" data-pick-shape="${s.id}" class="shape-btn ${s.id === selectedShape ? 'active' : ''}">
+        <span>${shapeSvg(s.id, 26)}</span>
+        <span>${escapeHtml(s.short)}</span>
+      </button>
+    `
+  ).join('');
+
+  picker.querySelectorAll('[data-pick-shape]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      renderShapePicker(btn.dataset.pickShape);
+      updateShapeDimensionFields();
+    });
+  });
+}
+
+function updateShapeDimensionFields() {
+  const shape = getShapeInfo(document.getElementById('field-shape').value);
+  document.getElementById('label-width').textContent = `${shape.wLabel} *`;
+
+  const wrapH = document.getElementById('wrap-height');
+  const inputH = document.getElementById('field-height');
+  const wrapWall = document.getElementById('wrap-wall');
+
+  if (shape.hasHeight) {
+    wrapH.classList.remove('hidden');
+    document.getElementById('label-height').textContent = shape.hLabel;
+    inputH.required = true;
+  } else {
+    wrapH.classList.add('hidden');
+    inputH.required = false;
+    inputH.value = '';
+  }
+
+  if (shape.hasWall) {
+    wrapWall.classList.remove('hidden');
+  } else {
+    wrapWall.classList.add('hidden');
+    document.getElementById('field-wall').value = '';
+  }
+
+  updateLiveDimPreview();
+}
+
+function updateLiveDimPreview() {
+  const shape = document.getElementById('field-shape').value;
+  const w = document.getElementById('field-width').value;
+  const h = document.getElementById('field-height').value;
+  const wall = document.getElementById('field-wall').value;
+  const len = document.getElementById('field-length').value;
+  const out = document.getElementById('live-dim-preview');
+  if (!w && !len) {
+    out.textContent = '';
+    return;
+  }
+  const mock = { shape, widthMm: w || '?', heightMm: h || '', wallMm: wall || null, lengthCm: len || 0 };
+  out.textContent = `${formatCrossSection(mock)}${len ? ` · ${formatLength(len)}` : ''}`;
+}
+
+function renderFormPhotoPreviews() {
+  const wrap = document.getElementById('photo-previews');
+  if (state.formPhotos.length === 0) {
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.innerHTML = state.formPhotos
+    .map(
+      (dataUrl, idx) => `
+      <div class="photo-tile">
+        <img src="${escapeHtml(dataUrl)}" alt="Fotka ${idx + 1}" />
+        <button type="button" data-remove-photo="${idx}" class="photo-remove" aria-label="Odstrániť fotku">×</button>
+      </div>
+    `
+    )
+    .join('');
+
+  wrap.querySelectorAll('[data-remove-photo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.formPhotos.splice(Number(btn.dataset.removePhoto), 1);
+      renderFormPhotoPreviews();
+    });
+  });
+}
+
+function openItemModal(item) {
+  const isEdit = Boolean(item);
+  document.getElementById('modal-item-title').textContent = isEdit ? 'Upraviť položku' : 'Pridať materiál do garáže';
+  document.getElementById('field-id').value = isEdit ? item.id : '';
+  document.getElementById('field-category').value = isEdit ? item.category : 'hranoly';
+  document.getElementById('field-title').value = isEdit ? item.title : '';
+  document.getElementById('field-material').value = isEdit ? item.material : '';
+  document.getElementById('field-condition').value = isEdit ? item.condition || 'unused' : 'unused';
+  document.getElementById('field-width').value = isEdit ? item.widthMm ?? '' : '';
+
+  const hInput = document.getElementById('field-height');
+  hInput.value = isEdit ? item.heightMm ?? '' : '';
+  if (isEdit) {
+    hInput.dataset.touched = '1';
+  } else {
+    delete hInput.dataset.touched;
+  }
+
+  document.getElementById('field-wall').value = isEdit ? item.wallMm ?? '' : '';
+  document.getElementById('field-length').value = isEdit ? item.lengthCm ?? '' : '';
+  document.getElementById('field-qty').value = isEdit ? item.qty ?? 1 : 1;
+  renderLocationSelect(isEdit ? item.location : getLocationNames()[0] || '');
+  document.getElementById('field-location-note').value = isEdit ? item.locationNote || '' : '';
+  document.getElementById('field-notes').value = isEdit ? item.notes || '' : '';
+  document.getElementById('quick-loc-row').classList.add('hidden');
+  document.getElementById('quick-loc-input').value = '';
+
+  state.formPhotos = isEdit && Array.isArray(item.photos) ? [...item.photos] : [];
+  renderFormPhotoPreviews();
+  renderShapePicker(isEdit ? item.shape : 'square_beam');
+  updateShapeDimensionFields();
+  openModal('modal-item');
+}
+
+// ============================================================
+// Detail Modal
+// ============================================================
+function openDetailModal(id) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+
+  const photos = Array.isArray(item.photos) ? item.photos : [];
+  const cond = getConditionInfo(item.condition);
+  document.getElementById('detail-title').textContent = item.title;
+
+  const body = document.getElementById('detail-body');
+  body.innerHTML = `
+    ${
+      photos.length > 0
+        ? `<div class="detail-gallery">${photos
+            .map(
+              (src, idx) =>
+                `<button type="button" data-zoom-photo="${idx}" class="detail-photo-btn"><img src="${escapeHtml(src)}" alt="${escapeHtml(item.title)}" /></button>`
+            )
+            .join('')}</div>`
+        : `<div class="card-media" style="border-radius:12px;border:1px solid var(--border)">${technicalPreviewHtml(item)}</div>`
+    }
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Prierez</div>
+        <div class="dim-val dim-num">${escapeHtml(formatCrossSection(item))}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Dĺžka</div>
+        <div class="dim-val dim-num">${escapeHtml(formatLength(item.lengthCm))}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Množstvo</div>
+        <div class="dim-val dim-num">${item.qty} ks</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Stav</div>
+        <div class="dim-val" style="font-family:inherit;font-size:12px">${escapeHtml(cond.label)}</div>
+      </div>
+    </div>
+
+    <div class="subpanel">
+      <div class="detail-kv"><span class="detail-kv-label">Druh a tvar</span><strong>${escapeHtml(getCategoryLabel(item.category))} · ${escapeHtml(getShapeInfo(item.shape).label)}</strong></div>
+      <div class="detail-kv"><span class="detail-kv-label">Materiál</span><strong>${escapeHtml(item.material)}</strong></div>
+      <div class="detail-kv"><span class="detail-kv-label">Miesto v garáži</span><strong style="color:var(--primary)">${escapeHtml(item.location)}</strong></div>
+      ${item.locationNote ? `<div class="detail-kv"><span class="detail-kv-label">Upresnenie polohy</span><span>${escapeHtml(item.locationNote)}</span></div>` : ''}
+      ${item.updatedByEmail ? `<div class="detail-kv"><span class="detail-kv-label">Naposledy upravil</span><span>${escapeHtml(item.updatedByEmail)}</span></div>` : ''}
+      ${item.notes ? `<div style="padding-top:8px;border-top:1px solid var(--border)"><div class="detail-kv-label">Poznámka</div><div style="margin-top:3px;white-space:pre-wrap">${escapeHtml(item.notes)}</div></div>` : ''}
+    </div>
+
+    <div class="modal-footer" style="justify-content:space-between">
+      <button type="button" id="detail-delete-btn" class="btn btn-danger">Vymazať</button>
+      <div class="inline-action">
+        <button type="button" id="detail-cut-btn" class="btn btn-secondary">Odrezať dĺžku</button>
+        <button type="button" id="detail-edit-btn" class="btn btn-primary">Upraviť</button>
+      </div>
+    </div>
+  `;
+
+  body.querySelectorAll('[data-zoom-photo]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const src = photos[Number(btn.dataset.zoomPhoto)];
+      if (!src) return;
+      document.getElementById('lightbox-img').src = src;
+      document.getElementById('lightbox-caption').textContent = `${item.title} · ${formatCrossSection(item)} · ${formatLength(item.lengthCm)} · ${item.location}`;
+      openModal('modal-lightbox');
+    });
+  });
+
+  document.getElementById('detail-edit-btn').addEventListener('click', () => {
+    closeModal('modal-detail');
+    openItemModal(item);
+  });
+
+  document.getElementById('detail-cut-btn').addEventListener('click', () => {
+    closeModal('modal-detail');
+    openCutModal(item.id);
+  });
+
+  const delBtn = document.getElementById('detail-delete-btn');
+  delBtn.addEventListener('click', async () => {
+    if (delBtn.dataset.armed !== '1') {
+      delBtn.dataset.armed = '1';
+      delBtn.textContent = 'Klikni znova pre vymazanie';
+      return;
+    }
+    const user = await requireSignedIn();
+    if (!user || !state.activeGarageId) return;
+    const itemPath = `garages/${state.activeGarageId}/materials/${item.id}`;
+    try {
+      await deleteDoc(doc(db, 'garages', state.activeGarageId, 'materials', item.id));
+      closeModal('modal-detail');
+      showToast('Položka bola vymazaná.');
+    } catch (err) {
+      showToast('Nepodarilo sa vymazať položku.', true);
+      handleFirestoreError(err, OperationType.DELETE, itemPath);
+    }
+  });
+
+  openModal('modal-detail');
+}
+
+// ============================================================
+// Cut Piece Modal
+// ============================================================
+function openCutModal(id) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+  if ((Number(item.qty) || 0) <= 0) {
+    showToast('Táto položka má 0 kusov na sklade.', true);
+    return;
+  }
+  document.getElementById('cut-item-id').value = item.id;
+  document.getElementById('cut-item-info').innerHTML = `
+    <strong>${escapeHtml(item.title)}</strong>
+    <span class="subtitle dim-num">${escapeHtml(formatCrossSection(item))} · aktuálna dĺžka <strong>${escapeHtml(formatLength(item.lengthCm))}</strong> · ${item.qty} ks</span>
+  `;
+  const input = document.getElementById('cut-used-len');
+  input.max = String(item.lengthCm);
+  input.value = '';
+  updateCutPreview(item, 0);
+  openModal('modal-cut');
+  setTimeout(() => input.focus(), 50);
+}
+
+function updateCutPreview(item, usedCm) {
+  const preview = document.getElementById('cut-preview');
+  const total = Number(item.lengthCm) || 0;
+  if (!usedCm || usedCm <= 0) {
+    preview.textContent = 'Zadaj odrezanú dĺžku v centimetroch.';
+    return;
+  }
+  const rem = Math.round((total - usedCm) * 10) / 10;
+  if (rem <= 0) {
+    preview.textContent =
+      item.qty > 1
+        ? `Spotrebuje sa celý 1 kus. Ostane ${item.qty - 1} ks s dĺžkou ${formatLength(total)}.`
+        : 'Spotrebuje sa celý kus (ostane 0 ks).';
+  } else if (item.qty === 1) {
+    preview.textContent = `Dĺžka tejto položky sa skráti na ${formatLength(rem)} (stav sa zmení na Odrezok).`;
+  } else {
+    preview.textContent = `Pôvodná položka sa zníži na ${item.qty - 1} ks (${formatLength(total)}) a vytvorí sa nový odrezok: 1 ks (${formatLength(rem)}) na rovnakom mieste.`;
+  }
+}
+
+// ============================================================
+// Locations Manager Modal
+// ============================================================
+function renderLocationsManager() {
+  const list = document.getElementById('locations-list');
+  const savedNames = new Set(state.locations.map((l) => l.name));
+  const combined = [
+    ...state.locations,
+    ...DEFAULT_LOCATIONS.filter((n) => !savedNames.has(n)).map((name) => ({ id: null, name }))
+  ];
+
+  list.innerHTML = combined
+    .map((loc) => {
+      const count = state.items.filter((i) => i.location === loc.name).length;
+      return `
+        <div class="list-row">
+          <div>
+            <div style="font-weight:600">${escapeHtml(loc.name)}</div>
+            <div class="subtitle dim-num">${count} položiek</div>
+          </div>
+          ${loc.id ? `<button type="button" data-del-loc="${escapeHtml(loc.id)}" class="btn btn-danger btn-sm">Odstrániť</button>` : '<span class="subtitle">Predvolené</span>'}
+        </div>
+      `;
+    })
+    .join('');
+
+  list.querySelectorAll('[data-del-loc]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const user = await requireSignedIn();
+      if (!user || !state.activeGarageId) return;
+      const locId = btn.dataset.delLoc;
+      const locPath = `garages/${state.activeGarageId}/locations/${locId}`;
+      try {
+        await deleteDoc(doc(db, 'garages', state.activeGarageId, 'locations', locId));
+        showToast('Miesto odstránené.');
+      } catch (err) {
+        showToast('Nepodarilo sa odstrániť miesto.', true);
+        handleFirestoreError(err, OperationType.DELETE, locPath);
+      }
+    });
+  });
+}
+
+// ============================================================
+// Share Garage Modal (Android + iPhone collaboration)
+// ============================================================
+async function openShareModal() {
+  const user = await requireSignedIn();
+  if (!user) return;
+  renderShareModalBody();
+  openModal('modal-share');
+}
+
+function renderShareModalBody() {
+  const garage = getActiveGarage();
+  const body = document.getElementById('share-body');
+  if (!garage || !state.user) {
+    body.innerHTML = '<p class="helper-text">Najprv sa prihlás cez Google.</p>';
+    return;
+  }
+
+  const isOwner = garage.ownerId === state.user.uid;
+  const members = Array.isArray(garage.memberEmails) ? garage.memberEmails : [];
+  const shareUrl = window.location.origin;
+
+  body.innerHTML = `
+    <div class="subpanel">
+      <div class="subpanel-head"><span>Odkaz pre iPhone aj Android</span></div>
+      <div class="inline-action">
+        <input id="share-url-input" type="text" readonly value="${escapeHtml(shareUrl)}" class="input" />
+        <button id="btn-copy-url" type="button" class="btn btn-secondary btn-sm">Kopírovať</button>
+      </div>
+      <p class="helper-text">Pošli tento odkaz bratovi. Na iPhone ho otvorí v Safari (môže dať <em>Pridať na plochu</em>) a prihlási sa svojím Google účtom.</p>
+    </div>
+
+    ${
+      isOwner
+        ? `
+      <form id="rename-garage-form" class="field">
+        <label for="garage-name-input">Názov garáže</label>
+        <div class="inline-action">
+          <input id="garage-name-input" type="text" required maxlength="80" value="${escapeHtml(garage.name)}" class="input" />
+          <button type="submit" class="btn btn-secondary">Premenovať</button>
+        </div>
+      </form>
+
+      <form id="invite-member-form" class="field">
+        <label for="invite-email-input">Pridať Google e-mail (napr. brata)</label>
+        <div class="inline-action">
+          <input id="invite-email-input" type="email" required maxlength="254" placeholder="brat@gmail.com" class="input" />
+          <button type="submit" class="btn btn-primary">Pridať</button>
+        </div>
+      </form>
+    `
+        : '<p class="helper-text">Si členom tejto zdieľanej garáže. Pridávať alebo odoberať členov môže jej vlastník.</p>'
+    }
+
+    <div class="field">
+      <label>Členovia s prístupom (${members.length}/10)</label>
+      <div class="list-stack">
+        ${members
+          .map((email) => {
+            const ownerBadge = email === garage.ownerEmail;
+            return `
+              <div class="list-row">
+                <span>${escapeHtml(email)}</span>
+                ${
+                  ownerBadge
+                    ? '<span class="subtitle">Vlastník</span>'
+                    : isOwner
+                      ? `<button type="button" data-remove-member="${escapeHtml(email)}" class="btn btn-danger btn-sm">Odobrať</button>`
+                      : '<span class="subtitle">Člen</span>'
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-copy-url').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('Odkaz bol skopírovaný do schránky.');
+    } catch {
+      document.getElementById('share-url-input').select();
+      showToast('Skopíruj označený odkaz.');
+    }
+  });
+
+  if (isOwner) {
+    document.getElementById('rename-garage-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('garage-name-input').value.trim();
+      if (!name) return;
+      const gPath = `garages/${garage.id}`;
+      try {
+        await updateDoc(doc(db, 'garages', garage.id), { name, updatedAt: Date.now() });
+        showToast('Názov garáže bol upravený.');
+      } catch (err) {
+        showToast('Nepodarilo sa premenovať garáž.', true);
+        handleFirestoreError(err, OperationType.UPDATE, gPath);
+      }
+    });
+
+    document.getElementById('invite-member-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('invite-email-input').value.trim().toLowerCase();
+      if (!email) return;
+      if (members.includes(email)) {
+        showToast('Tento e-mail už má prístup.');
+        return;
+      }
+      if (members.length >= 10) {
+        showToast('Maximálny počet členov jednej garáže je 10.', true);
+        return;
+      }
+      const nextMembers = [...members, email];
+      const gPath = `garages/${garage.id}`;
+      try {
+        await updateDoc(doc(db, 'garages', garage.id), {
+          memberEmails: nextMembers,
+          updatedAt: Date.now()
+        });
+        document.getElementById('invite-email-input').value = '';
+        showToast(`Prístup pre ${email} bol pridaný.`);
+        setTimeout(renderShareModalBody, 150);
+      } catch (err) {
+        showToast('Nepodarilo sa pridať člena.', true);
+        handleFirestoreError(err, OperationType.UPDATE, gPath);
+      }
+    });
+
+    body.querySelectorAll('[data-remove-member]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.dataset.removeMember;
+        const nextMembers = members.filter((m) => m !== target);
+        const gPath = `garages/${garage.id}`;
+        try {
+          await updateDoc(doc(db, 'garages', garage.id), {
+            memberEmails: nextMembers,
+            updatedAt: Date.now()
+          });
+          showToast(`Člen ${target} bol odobratý.`);
+          setTimeout(renderShareModalBody, 150);
+        } catch (err) {
+          showToast('Nepodarilo sa odobrať člena.', true);
+          handleFirestoreError(err, OperationType.UPDATE, gPath);
+        }
+      });
+    });
+  }
+}
+
+// ============================================================
+// Export Helpers
+// ============================================================
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportJson() {
+  const payload = {
+    garage: getActiveGarage()?.name || 'Garáž',
+    exportedAt: new Date().toISOString(),
+    locations: getLocationNames(),
+    items: state.items
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  downloadBlob(blob, `garaz-drevo-${new Date().toISOString().slice(0, 10)}.json`);
+  showToast('Záloha JSON bola stiahnutá.');
+}
+
+function exportCsv() {
+  const headers = ['Názov', 'Druh', 'Stav', 'Materiál', 'Tvar', 'Šírka (mm)', 'Výška/Hrúbka (mm)', 'Stena (mm)', 'Dĺžka (cm)', 'Kusy', 'Miesto', 'Upresnenie', 'Poznámka'];
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = state.items.map((i) =>
+    [
+      i.title,
+      getCategoryLabel(i.category),
+      getConditionInfo(i.condition).label,
+      i.material,
+      getShapeInfo(i.shape).label,
+      i.widthMm ?? '',
+      i.heightMm ?? '',
+      i.wallMm ?? '',
+      i.lengthCm ?? '',
+      i.qty ?? 0,
+      i.location ?? '',
+      i.locationNote ?? '',
+      i.notes ?? ''
+    ]
+      .map(esc)
+      .join(';')
+  );
+  const csv = '\uFEFF' + [headers.map(esc).join(';'), ...rows].join('\r\n');
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `garaz-drevo-${new Date().toISOString().slice(0, 10)}.csv`);
+  showToast('Tabuľka CSV bola exportovaná.');
+}
+
+// ============================================================
+// Modal & Filter Helpers
+// ============================================================
+function openModal(id) {
+  document.getElementById(id).classList.remove('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add('hidden');
+}
+
+function resetFilters() {
+  state.filters = {
+    search: '',
+    category: '',
+    condition: '',
+    shape: '',
+    material: '',
+    location: '',
+    minLen: '',
+    minW: '',
+    maxW: '',
+    minH: '',
+    inStockOnly: true,
+    sort: 'updated'
+  };
+  document.getElementById('search-input').value = '';
+  document.getElementById('filter-min-len').value = '';
+  document.getElementById('filter-min-w').value = '';
+  document.getElementById('filter-max-w').value = '';
+  document.getElementById('filter-min-h').value = '';
+  document.getElementById('filter-in-stock').checked = true;
+  document.getElementById('filter-sort').value = 'updated';
+  renderAll();
+}
+
+async function handlePhotoFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
+  if (files.length === 0) return;
+
+  for (const file of files) {
+    if (state.formPhotos.length >= 3) {
+      showToast('K jednej položke môžeš pridať najviac 3 fotky.');
+      break;
+    }
+    try {
+      const dataUrl = await compressPhotoForFirestore(file);
+      state.formPhotos.push(dataUrl);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Fotku sa nepodarilo spracovať.', true);
+    }
+  }
+  renderFormPhotoPreviews();
+}
+
+// ============================================================
+// Global Event Listeners
+// ============================================================
+function bindEvents() {
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
+  });
+
+  ['modal-item', 'modal-detail', 'modal-cut', 'modal-locations', 'modal-share', 'modal-export', 'modal-lightbox'].forEach((id) => {
+    const el = document.getElementById(id);
+    el.addEventListener('click', (e) => {
+      if (e.target === el) closeModal(id);
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      ['modal-lightbox', 'modal-cut', 'modal-detail', 'modal-item', 'modal-locations', 'modal-share', 'modal-export'].forEach(closeModal);
+    }
+  });
+
+  // Topbar actions
+  document.getElementById('btn-add-item').addEventListener('click', () => openItemModal(null));
+  document.getElementById('btn-share').addEventListener('click', () => openShareModal());
+  document.getElementById('btn-locations').addEventListener('click', async () => {
+    const user = await requireSignedIn();
+    if (!user) return;
+    renderLocationsManager();
+    openModal('modal-locations');
+  });
+  document.getElementById('btn-export').addEventListener('click', () => openModal('modal-export'));
+
+  document.getElementById('btn-auth').addEventListener('click', async () => {
+    if (state.user) {
+      await signOutUser();
+      showToast('Odhlásený.');
+    } else {
+      await requireSignedIn();
+    }
+  });
+
+  document.getElementById('garage-switcher').addEventListener('change', (e) => {
+    state.activeGarageId = e.target.value;
+    attachGarageSubcollections(state.activeGarageId);
+    renderAll();
+  });
+
+  // View tabs
+  ['cards', 'locations', 'table'].forEach((v) => {
+    document.getElementById(`view-${v}`).addEventListener('click', () => {
+      state.view = v;
+      renderAll();
+    });
+  });
+
+  // Filters
+  document.getElementById('btn-toggle-filters').addEventListener('click', () => {
+    state.filtersOpen = !state.filtersOpen;
+    document.getElementById('advanced-filters').classList.toggle('hidden', !state.filtersOpen);
+  });
+  document.getElementById('btn-reset-filters').addEventListener('click', resetFilters);
+
+  document.getElementById('search-input').addEventListener('input', (e) => {
+    state.filters.search = e.target.value;
+    renderContent();
+  });
+  document.getElementById('filter-shape').addEventListener('change', (e) => {
+    state.filters.shape = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-material').addEventListener('change', (e) => {
+    state.filters.material = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-location').addEventListener('change', (e) => {
+    state.filters.location = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-sort').addEventListener('change', (e) => {
+    state.filters.sort = e.target.value;
+    renderContent();
+  });
+  document.getElementById('filter-min-len').addEventListener('input', (e) => {
+    state.filters.minLen = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-min-w').addEventListener('input', (e) => {
+    state.filters.minW = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-max-w').addEventListener('input', (e) => {
+    state.filters.maxW = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-min-h').addEventListener('input', (e) => {
+    state.filters.minH = e.target.value;
+    renderAll();
+  });
+  document.getElementById('filter-in-stock').addEventListener('change', (e) => {
+    state.filters.inStockOnly = e.target.checked;
+    renderAll();
+  });
+
+  // Dimension sync
+  ['field-width', 'field-height', 'field-wall', 'field-length'].forEach((id) => {
+    document.getElementById(id).addEventListener('input', () => {
+      if (id === 'field-height') {
+        document.getElementById('field-height').dataset.touched = '1';
+      }
+      if (id === 'field-width' && document.getElementById('field-shape').value === 'square_beam') {
+        const hInput = document.getElementById('field-height');
+        if (!hInput.dataset.touched) {
+          hInput.value = document.getElementById('field-width').value;
+        }
+      }
+      updateLiveDimPreview();
+    });
+  });
+
+  // Inline quick-add location
+  document.getElementById('btn-quick-add-loc').addEventListener('click', () => {
+    const row = document.getElementById('quick-loc-row');
+    row.classList.toggle('hidden');
+    if (!row.classList.contains('hidden')) {
+      document.getElementById('quick-loc-input').focus();
+    }
+  });
+
+  const saveQuickLocation = async () => {
+    const input = document.getElementById('quick-loc-input');
+    const name = input.value.trim();
+    if (!name) return;
+    const user = await requireSignedIn();
+    if (!user || !state.activeGarageId) return;
+    const locPath = `garages/${state.activeGarageId}/locations`;
+    try {
+      if (!state.locations.some((l) => l.name === name)) {
+        await addDoc(collection(db, 'garages', state.activeGarageId, 'locations'), {
+          name,
+          createdByUid: user.uid,
+          createdAt: Date.now()
+        });
+      }
+      renderLocationSelect(name);
+      input.value = '';
+      document.getElementById('quick-loc-row').classList.add('hidden');
+      showToast(`Miesto „${name}“ pridané.`);
+    } catch (err) {
+      showToast('Nepodarilo sa uložiť miesto.', true);
+      handleFirestoreError(err, OperationType.CREATE, locPath);
+    }
+  };
+
+  document.getElementById('quick-loc-save').addEventListener('click', saveQuickLocation);
+  document.getElementById('quick-loc-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveQuickLocation();
+    }
+  });
+
+  // Photo inputs (camera & gallery)
+  document.getElementById('field-photo-camera').addEventListener('change', async (e) => {
+    await handlePhotoFiles(e.target.files);
+    e.target.value = '';
+  });
+  document.getElementById('field-photo-gallery').addEventListener('change', async (e) => {
+    await handlePhotoFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // Item Form Submit (deferred sign-in on first save)
+  document.getElementById('item-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = document.getElementById('btn-save-item');
+    saveBtn.disabled = true;
+    try {
+      const user = await requireSignedIn();
+      if (!user || !state.activeGarageId) return;
+
+      const id = document.getElementById('field-id').value;
+      const shape = document.getElementById('field-shape').value;
+      const shapeDef = getShapeInfo(shape);
+      const now = Date.now();
+      const existing = id ? state.items.find((i) => i.id === id) : null;
+
+      const payload = {
+        title: document.getElementById('field-title').value.trim(),
+        category: document.getElementById('field-category').value,
+        material: document.getElementById('field-material').value.trim(),
+        condition: document.getElementById('field-condition').value,
+        shape,
+        widthMm: Number(document.getElementById('field-width').value),
+        lengthCm: Number(document.getElementById('field-length').value),
+        qty: Math.max(0, parseInt(document.getElementById('field-qty').value, 10) || 0),
+        location: document.getElementById('field-location').value,
+        locationNote: document.getElementById('field-location-note').value.trim(),
+        notes: document.getElementById('field-notes').value.trim(),
+        photos: [...state.formPhotos],
+        createdByUid: existing ? existing.createdByUid : user.uid,
+        updatedByEmail: (user.email || ''),
+        createdAt: existing ? existing.createdAt : now,
+        updatedAt: now
+      };
+
+      if (shapeDef.hasHeight && document.getElementById('field-height').value !== '') {
+        payload.heightMm = Number(document.getElementById('field-height').value);
+      }
+      if (shapeDef.hasWall && document.getElementById('field-wall').value !== '') {
+        payload.wallMm = Number(document.getElementById('field-wall').value);
+      }
+
+      if (id) {
+        const itemPath = `garages/${state.activeGarageId}/materials/${id}`;
+        try {
+          await setDoc(doc(db, 'garages', state.activeGarageId, 'materials', id), payload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, itemPath);
+        }
+      } else {
+        const collPath = `garages/${state.activeGarageId}/materials`;
+        try {
+          await addDoc(collection(db, 'garages', state.activeGarageId, 'materials'), payload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, collPath);
+        }
+      }
+
+      closeModal('modal-item');
+      showToast(id ? 'Položka bola aktualizovaná.' : 'Materiál bol uložený do garáže.');
+    } catch {
+      showToast('Nepodarilo sa uložiť položku.', true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  // Cut piece form
+  document.getElementById('cut-used-len').addEventListener('input', (e) => {
+    const item = state.items.find((i) => i.id === document.getElementById('cut-item-id').value);
+    if (item) updateCutPreview(item, Number(e.target.value));
+  });
+
+  document.getElementById('cut-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const user = await requireSignedIn();
+    if (!user || !state.activeGarageId) return;
+
+    const item = state.items.find((i) => i.id === document.getElementById('cut-item-id').value);
+    if (!item) return;
+    const used = Number(document.getElementById('cut-used-len').value);
+    if (!used || used <= 0) return;
+
+    const now = Date.now();
+    const email = (user.email || '');
+    const rem = Math.round(((Number(item.lengthCm) || 0) - used) * 10) / 10;
+    const itemRef = doc(db, 'garages', state.activeGarageId, 'materials', item.id);
+    const itemPath = `garages/${state.activeGarageId}/materials/${item.id}`;
+
+    try {
+      if (rem <= 0) {
+        await updateDoc(itemRef, {
+          qty: Math.max(0, (Number(item.qty) || 1) - 1),
+          updatedByEmail: email,
+          updatedAt: now
+        });
+      } else if ((Number(item.qty) || 1) === 1) {
+        await updateDoc(itemRef, {
+          lengthCm: rem,
+          condition: 'offcut',
+          updatedByEmail: email,
+          updatedAt: now
+        });
+      } else {
+        await updateDoc(itemRef, {
+          qty: (Number(item.qty) || 1) - 1,
+          updatedByEmail: email,
+          updatedAt: now
+        });
+        const offcutPayload = {
+          title: item.title,
+          category: item.category,
+          material: item.material,
+          condition: 'offcut',
+          shape: item.shape,
+          widthMm: item.widthMm,
+          lengthCm: rem,
+          qty: 1,
+          location: item.location,
+          locationNote: item.locationNote || '',
+          notes: item.notes ? `${item.notes} (odrezok)`.slice(0, 500) : 'Odrezok z dlhšieho kusu',
+          photos: Array.isArray(item.photos) ? [...item.photos] : [],
+          createdByUid: user.uid,
+          updatedByEmail: email,
+          createdAt: now,
+          updatedAt: now
+        };
+        if (typeof item.heightMm === 'number') offcutPayload.heightMm = item.heightMm;
+        if (typeof item.wallMm === 'number') offcutPayload.wallMm = item.wallMm;
+        await addDoc(collection(db, 'garages', state.activeGarageId, 'materials'), offcutPayload);
+      }
+
+      closeModal('modal-cut');
+      showToast('Dĺžka materiálu bola upravená.');
+    } catch (err) {
+      showToast('Nepodarilo sa uložiť rez.', true);
+      handleFirestoreError(err, OperationType.WRITE, itemPath);
+    }
+  });
+
+  // Add location modal form
+  document.getElementById('add-location-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = document.getElementById('new-location-input');
+    const name = input.value.trim();
+    if (!name) return;
+    const user = await requireSignedIn();
+    if (!user || !state.activeGarageId) return;
+    const locPath = `garages/${state.activeGarageId}/locations`;
+    try {
+      if (!state.locations.some((l) => l.name === name)) {
+        await addDoc(collection(db, 'garages', state.activeGarageId, 'locations'), {
+          name,
+          createdByUid: user.uid,
+          createdAt: Date.now()
+        });
+      }
+      input.value = '';
+      showToast(`Miesto „${name}“ pridané.`);
+      setTimeout(renderLocationsManager, 150);
+    } catch (err) {
+      showToast('Nepodarilo sa pridať miesto.', true);
+      handleFirestoreError(err, OperationType.CREATE, locPath);
+    }
+  });
+
+  // Export modal actions
+  document.getElementById('btn-export-json').addEventListener('click', exportJson);
+  document.getElementById('btn-export-csv').addEventListener('click', exportCsv);
+  document.getElementById('btn-print').addEventListener('click', () => {
+    closeModal('modal-export');
+    printTable();
+  });
+}
+
+function printTable() {
+  if (!state.user) {
+    showToast('Pre tlač tabuľky sa najprv prihlás.', true);
+    return;
+  }
+  const items = getFilteredItems();
+  if (items.length === 0) {
+    showToast('Nie sú žiadne položky na tlač.', true);
+    return;
+  }
+
+  const prevView = state.view;
+  let restored = false;
+
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    window.removeEventListener('afterprint', restore);
+    document.body.classList.remove('printing-table');
+    if (prevView !== 'table') {
+      state.view = prevView;
+      renderAll();
+    }
+  };
+
+  window.addEventListener('afterprint', restore);
+  document.body.classList.add('printing-table');
+
+  if (state.view !== 'table') {
+    state.view = 'table';
+  }
+  renderContent();
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      window.print();
+    });
+  });
+}
+
+if (!redirected) {
+  populateStaticOptions();
+  bindEvents();
+  startAuthListener();
+}

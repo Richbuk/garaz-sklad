@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.env
+.env.*
+node_modules/
+.next/cache/
+.cache/
+.turbo/
+coverage/
+*.map
+*.d.ts
+*.tsbuildinfo
+vite.config.js
+eslint.config.js
+*.test.*
