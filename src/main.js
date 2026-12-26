@@ -1837,11 +1837,6 @@ function bindEvents() {
     if (file) await importJsonBackup(file);
   });
   document.getElementById('btn-export-csv').addEventListener('click', exportCsv);
-  document.getElementById('btn-print-quick').addEventListener('click', printTable);
-  document.getElementById('btn-print').addEventListener('click', () => {
-    closeModal('modal-export');
-    printTable();
-  });
 }
 
 function printTable() {
@@ -1852,12 +1847,6 @@ function printTable() {
   const items = getFilteredItems();
   if (items.length === 0) {
     showToast('Nie sú žiadne položky na tlač.', true);
-    return;
-  }
-
-  const sheet = document.getElementById('print-sheet');
-  if (!sheet) {
-    window.print();
     return;
   }
 
@@ -1877,64 +1866,66 @@ function printTable() {
   });
   const metersLabel = `${totalMeters.toFixed(1).replace('.', ',')} m`;
 
-  sheet.innerHTML = `
-    <div class="print-table-header">
-      <h2>${escapeHtml(garageName)}</h2>
-      <div class="print-table-meta dim-num">
-        Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}
-      </div>
-    </div>
-    <table class="print-sheet-table">
-      <thead>
-        <tr>
-          <th>Materiál / názov</th>
-          <th>Stav</th>
-          <th>Prierez</th>
-          <th>Dĺžka</th>
-          <th>Ks</th>
-          <th>Miesto v garáži</th>
-          <th>Poznámka</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${items
-          .map((item) => {
-            const cond = getConditionInfo(item.condition);
-            return `
-              <tr>
-                <td>
-                  <strong>${escapeHtml(item.title)}</strong>
-                  <div class="print-sheet-sub">${escapeHtml(item.material)} · ${escapeHtml(getCategoryLabel(item.category))}</div>
-                </td>
-                <td>${escapeHtml(cond.short)}</td>
-                <td class="dim-num" style="font-family:ui-monospace,monospace;white-space:nowrap">${escapeHtml(formatCrossSection(item))}</td>
-                <td class="dim-num" style="font-family:ui-monospace,monospace;white-space:nowrap">${escapeHtml(formatLength(item.lengthCm))}</td>
-                <td class="dim-num" style="font-weight:700;white-space:nowrap">${item.qty} ks</td>
-                <td>
-                  <div>${escapeHtml(item.location)}</div>
-                  ${item.locationNote ? `<div class="print-sheet-sub">${escapeHtml(item.locationNote)}</div>` : ''}
-                </td>
-                <td>${item.notes ? escapeHtml(item.notes) : ''}</td>
-              </tr>
-            `;
-          })
-          .join('')}
-      </tbody>
-    </table>
-  `;
+  const rowsHtml = items
+    .map((item) => {
+      const cond = getConditionInfo(item.condition);
+      return `<tr>
+        <td><strong>${escapeHtml(item.title)}</strong><div class="sub">${escapeHtml(item.material)} · ${escapeHtml(getCategoryLabel(item.category))}</div></td>
+        <td>${escapeHtml(cond.short)}</td>
+        <td class="mono">${escapeHtml(formatCrossSection(item))}</td>
+        <td class="mono">${escapeHtml(formatLength(item.lengthCm))}</td>
+        <td class="mono bold">${item.qty} ks</td>
+        <td>${escapeHtml(item.location)}${item.locationNote ? `<div class="sub">${escapeHtml(item.locationNote)}</div>` : ''}</td>
+        <td>${item.notes ? escapeHtml(item.notes) : ''}</td>
+      </tr>`;
+    })
+    .join('');
 
-  let cleaned = false;
+  const html = `<!DOCTYPE html>
+<html lang="sk"><head><meta charset="utf-8"><title>${escapeHtml(garageName)}</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  body { font-family: Arial, sans-serif; color: #000; background: #fff; margin: 0; font-size: 11px; }
+  h2 { margin: 0 0 2px; font-size: 16px; }
+  .meta { margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid #000; font-size: 11px; color: #333; }
+  table { width: 100%; border-collapse: collapse; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  th, td { border: 1px solid #bbb; padding: 4px 7px; text-align: left; vertical-align: top; }
+  th { background: #f1f5f9; font-weight: 700; }
+  .sub { font-size: 10px; color: #444; }
+  .mono { font-family: monospace; white-space: nowrap; }
+  .bold { font-weight: 700; }
+</style></head>
+<body>
+  <h2>${escapeHtml(garageName)}</h2>
+  <div class="meta">Vytlačené: ${escapeHtml(printedAt)} · ${items.length} položiek · ${totalPieces} ks · Celková dĺžka: ${escapeHtml(metersLabel)}</div>
+  <table>
+    <thead><tr><th>Materiál / názov</th><th>Stav</th><th>Prierez</th><th>Dĺžka</th><th>Ks</th><th>Miesto v garáži</th><th>Poznámka</th></tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+</body></html>`;
+
+  const oldFrame = document.getElementById('garaz-print-frame');
+  if (oldFrame) oldFrame.remove();
+
+  const frame = document.createElement('iframe');
+  frame.id = 'garaz-print-frame';
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+  document.body.appendChild(frame);
+
+  const doc = frame.contentDocument || frame.contentWindow.document;
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  const win = frame.contentWindow;
   const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    window.removeEventListener('afterprint', cleanup);
-    document.body.classList.remove('printing-table');
-    sheet.innerHTML = '';
+    setTimeout(() => frame.remove(), 500);
   };
-
-  window.addEventListener('afterprint', cleanup);
-  document.body.classList.add('printing-table');
-  window.print();
+  win.addEventListener('afterprint', cleanup, { once: true });
+  win.focus();
+  win.print();
 }
 
 if (!redirected) {

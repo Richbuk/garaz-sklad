@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/src/style.css?v=1.1.1" />
+  <link rel="stylesheet" href="/src/style.css?v=1.1.2" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -104,7 +104,7 @@
           <div class="segmented" role="tablist" aria-label="Spôsob zobrazenia">
             <button id="view-cards" type="button" role="tab" aria-selected="true" class="seg-btn active">Karty</button>
             <button id="view-locations" type="button" role="tab" aria-selected="false" class="seg-btn">Podľa miest</button>
-            <button id="view-table" type="button" role="tab" aria-selected="false" class="seg-btn hide-xs">Tabuľka</button>
+            <button id="view-table" type="button" role="tab" aria-selected="false" class="seg-btn">Tabuľka</button>
           </div>
         </div>
       </div>
@@ -175,13 +175,7 @@
     <!-- Results Bar -->
     <div class="results-bar">
       <div id="results-summary">Pripravené</div>
-      <div class="results-bar-right">
-        <div id="sync-status" class="sync-status"></div>
-        <button id="btn-print-quick" type="button" class="btn btn-secondary btn-sm no-print" title="Vytlačiť tabuľku">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
-          <span>Tlač</span>
-        </button>
-      </div>
+      <div id="sync-status" class="sync-status"></div>
     </div>
 
     <!-- Main Inventory View -->
@@ -189,7 +183,7 @@
 
     <footer class="app-footer no-print">
       <span>Garáž — Evidencia materiálu</span>
-      <span class="dim-num">v1.1.1</span>
+      <span class="dim-num">v1.1.2</span>
     </footer>
   </div>
 
@@ -399,10 +393,6 @@
           <input id="input-import-json" type="file" accept=".json,application/json" class="hidden" />
         </label>
         <button id="btn-export-csv" type="button" class="btn btn-secondary btn-full">Exportovať tabuľku (.csv)</button>
-        <button id="btn-print" type="button" class="btn btn-secondary btn-full">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
-          <span>Vytlačiť tabuľku</span>
-        </button>
       </div>
     </div>
   </div>
@@ -417,9 +407,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <!-- Dedicated lightweight print container (no base64 photos, instant dialog) -->
-  <div id="print-sheet" class="print-only" aria-hidden="true"></div>
-
-  <script type="module" src="/src/main.js?v=1.1.1"></script>
+  <script type="module" src="/src/main.js?v=1.1.2"></script>
 </body>
 </html>
