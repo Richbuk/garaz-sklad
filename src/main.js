@@ -25,6 +25,7 @@ import {
   signOutUser
 } from './firebase.js?v=1.1.0';
 import {
+  buildAutoMaterialTitle,
   CATEGORIES,
   compressPhotoForFirestore,
   CONDITIONS,
@@ -32,14 +33,20 @@ import {
   escapeHtml,
   formatCrossSection,
   formatLength,
+  GARAGE_TEMPLATES,
   getCategoryLabel,
   getConditionInfo,
   getShapeInfo,
+  HEIGHT_PRESETS,
+  LENGTH_PRESETS,
   MATERIAL_SUGGESTIONS,
+  QTY_PRESETS,
   SHAPES,
   shapeSvg,
-  technicalPreviewHtml
-} from './schema.js';
+  stripDiacritics,
+  technicalPreviewHtml,
+  WIDTH_PRESETS
+} from './schema.js?v=1.2.0';
 
 const { redirected, standaloneUrl } = normalizeLocalhostUrl();
 
@@ -281,14 +288,15 @@ function startAuthListener() {
 // ============================================================
 function getFilteredItems() {
   const f = state.filters;
-  const q = f.search.trim().toLowerCase();
+  const q = stripDiacritics(f.search.trim());
+  const matTarget = f.material ? stripDiacritics(f.material) : '';
 
   const list = state.items.filter((item) => {
     if (f.inStockOnly && (Number(item.qty) || 0) <= 0) return false;
     if (f.category && item.category !== f.category) return false;
     if (f.condition && item.condition !== f.condition) return false;
     if (f.shape && item.shape !== f.shape) return false;
-    if (f.material && (item.material || '').toLowerCase() !== f.material.toLowerCase()) return false;
+    if (matTarget && stripDiacritics(item.material || '') !== matTarget) return false;
     if (f.location && item.location !== f.location) return false;
 
     if (f.minLen !== '' && (Number(item.lengthCm) || 0) < Number(f.minLen)) return false;
@@ -297,7 +305,7 @@ function getFilteredItems() {
     if (f.minH !== '' && (Number(item.heightMm) || 0) < Number(f.minH)) return false;
 
     if (q) {
-      const hay = [
+      const hay = stripDiacritics([
         item.title,
         item.material,
         item.location,
@@ -309,9 +317,7 @@ function getFilteredItems() {
         formatCrossSection(item),
         `${item.lengthCm}cm`,
         `${item.widthMm}x${item.heightMm || ''}`
-      ]
-        .join(' ')
-        .toLowerCase();
+      ].join(' '));
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -471,6 +477,74 @@ function renderPills() {
   const count = countAdvancedFilters();
   badge.textContent = String(count);
   badge.classList.toggle('hidden', count === 0);
+  renderActiveFiltersBar();
+}
+
+function renderActiveFiltersBar() {
+  const bar = document.getElementById('active-filters-bar');
+  if (!bar) return;
+  const f = state.filters;
+  const chips = [];
+  if (f.search.trim()) chips.push({ key: 'search', label: `Hľadať: „${f.search.trim()}“` });
+  if (f.category) chips.push({ key: 'category', label: `Druh: ${getCategoryLabel(f.category)}` });
+  if (f.condition) chips.push({ key: 'condition', label: `Stav: ${getConditionInfo(f.condition).short}` });
+  if (f.shape) chips.push({ key: 'shape', label: `Tvar: ${getShapeInfo(f.shape).short}` });
+  if (f.material) chips.push({ key: 'material', label: `Materiál: ${f.material}` });
+  if (f.location) chips.push({ key: 'location', label: `Miesto: ${f.location}` });
+  if (f.minLen !== '') chips.push({ key: 'minLen', label: `Dĺžka ≥ ${f.minLen} cm` });
+  if (f.minW !== '') chips.push({ key: 'minW', label: `Šírka ≥ ${f.minW} mm` });
+  if (f.maxW !== '') chips.push({ key: 'maxW', label: `Šírka ≤ ${f.maxW} mm` });
+  if (f.minH !== '') chips.push({ key: 'minH', label: `Hrúbka ≥ ${f.minH} mm` });
+  if (!f.inStockOnly) chips.push({ key: 'inStockOnly', label: 'Vrátane minutých (0 ks)' });
+
+  if (chips.length === 0) {
+    bar.innerHTML = '';
+    bar.classList.add('hidden');
+    return;
+  }
+
+  bar.classList.remove('hidden');
+  bar.innerHTML =
+    chips
+      .map(
+        (c) => `<button type="button" class="active-filter-chip" data-clear-filter="${c.key}">${escapeHtml(c.label)} <span aria-hidden="true">✕</span></button>`
+      )
+      .join('') +
+    (chips.length > 1
+      ? `<button type="button" id="btn-clear-all-chips" class="active-filter-clear">Zrušiť všetky</button>`
+      : '');
+
+  bar.querySelectorAll('[data-clear-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.clearFilter;
+      if (k === 'inStockOnly') {
+        state.filters.inStockOnly = true;
+        const cb = document.getElementById('filter-in-stock');
+        if (cb) cb.checked = true;
+      } else {
+        state.filters[k] = '';
+        if (k === 'search') {
+          const el = document.getElementById('search-input');
+          if (el) el.value = '';
+        } else if (k === 'minLen') {
+          const el = document.getElementById('filter-min-len');
+          if (el) el.value = '';
+        } else if (k === 'minW') {
+          const el = document.getElementById('filter-min-w');
+          if (el) el.value = '';
+        } else if (k === 'maxW') {
+          const el = document.getElementById('filter-max-w');
+          if (el) el.value = '';
+        } else if (k === 'minH') {
+          const el = document.getElementById('filter-min-h');
+          if (el) el.value = '';
+        }
+      }
+      renderAll();
+    });
+  });
+
+  bar.querySelector('#btn-clear-all-chips')?.addEventListener('click', resetFilters);
 }
 
 function renderFilterSelects() {
@@ -855,6 +929,8 @@ function renderShapePicker(selectedShape) {
     btn.addEventListener('click', () => {
       renderShapePicker(btn.dataset.pickShape);
       updateShapeDimensionFields();
+      syncAutoItemTitle();
+      dismissMobileKeyboard();
     });
   });
 }
@@ -927,11 +1003,123 @@ function renderFormPhotoPreviews() {
   });
 }
 
+let titleAutoMode = true;
+
+function dismissMobileKeyboard() {
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+    active.blur();
+  }
+}
+
+function readTitleSnapshot() {
+  return {
+    category: document.getElementById('field-category')?.value || 'hranoly',
+    shape: document.getElementById('field-shape')?.value || 'square_beam',
+    material: document.getElementById('field-material')?.value.trim() || '',
+    widthMm: document.getElementById('field-width')?.value || '',
+    heightMm: document.getElementById('field-height')?.value || '',
+    wallMm: document.getElementById('field-wall')?.value || '',
+    lengthCm: document.getElementById('field-length')?.value || ''
+  };
+}
+
+function setTitleAutoMode(auto) {
+  titleAutoMode = Boolean(auto);
+  const btn = document.getElementById('btn-auto-title');
+  if (btn) btn.classList.toggle('hidden', titleAutoMode);
+}
+
+function syncAutoItemTitle(force = false) {
+  if (!force && !titleAutoMode) return;
+  const titleEl = document.getElementById('field-title');
+  if (!titleEl) return;
+  const generated = buildAutoMaterialTitle(readTitleSnapshot());
+  if (generated) titleEl.value = generated;
+}
+
+function syncQuickChipActive(containerId, targetInputId) {
+  const container = document.getElementById(containerId);
+  const input = document.getElementById(targetInputId);
+  if (!container || !input) return;
+  const curNorm = stripDiacritics(String(input.value ?? '').trim());
+  container.querySelectorAll('[data-chip-val]').forEach((btn) => {
+    const valNorm = stripDiacritics(String(btn.dataset.chipVal ?? '').trim());
+    btn.classList.toggle('active', curNorm !== '' && valNorm === curNorm);
+  });
+}
+
+function syncAllQuickChips() {
+  syncQuickChipActive('material-quick-chips', 'field-material');
+  syncQuickChipActive('width-quick-chips', 'field-width');
+  syncQuickChipActive('height-quick-chips', 'field-height');
+  syncQuickChipActive('length-quick-chips', 'field-length');
+  syncQuickChipActive('qty-quick-chips', 'field-qty');
+}
+
+function fillQuickChips(containerId, targetInputId, values, onSelect = null) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = values
+    .map((v) => `<button type="button" class="preset-chip" data-chip-val="${escapeHtml(v)}">${escapeHtml(v)}</button>`)
+    .join('');
+  container.querySelectorAll('[data-chip-val]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(targetInputId);
+      if (input) {
+        input.value = btn.dataset.chipVal;
+        if (typeof onSelect === 'function') onSelect(btn.dataset.chipVal);
+        syncQuickChipActive(containerId, targetInputId);
+      }
+      dismissMobileKeyboard();
+    });
+  });
+  syncQuickChipActive(containerId, targetInputId);
+}
+
+function renderTemplatePresets(category) {
+  const container = document.getElementById('template-presets');
+  if (!container) return;
+  const templates = GARAGE_TEMPLATES[category] || [];
+  container.innerHTML = templates
+    .map((t, idx) => `<button type="button" class="preset-chip" data-tpl-idx="${idx}">${escapeHtml(t.label)}</button>`)
+    .join('');
+  container.querySelectorAll('[data-tpl-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tpl = templates[Number(btn.dataset.tplIdx)];
+      if (!tpl) return;
+      if (tpl.material !== undefined) document.getElementById('field-material').value = tpl.material;
+      if (tpl.condition !== undefined) document.getElementById('field-condition').value = tpl.condition;
+      if (tpl.shape) renderShapePicker(tpl.shape);
+      updateShapeDimensionFields();
+      if (tpl.widthMm !== undefined) document.getElementById('field-width').value = tpl.widthMm;
+      const hInput = document.getElementById('field-height');
+      if (tpl.heightMm !== undefined) {
+        hInput.value = tpl.heightMm;
+        hInput.dataset.touched = '1';
+      } else {
+        hInput.value = '';
+        delete hInput.dataset.touched;
+      }
+      document.getElementById('field-wall').value = tpl.wallMm !== undefined ? tpl.wallMm : '';
+      if (tpl.lengthCm !== undefined) document.getElementById('field-length').value = tpl.lengthCm;
+      if (tpl.qty !== undefined) document.getElementById('field-qty').value = tpl.qty;
+      updateLiveDimPreview();
+      setTitleAutoMode(true);
+      syncAutoItemTitle(true);
+      syncAllQuickChips();
+      dismissMobileKeyboard();
+      showToast(`Šablóna „${tpl.label}“ aplikovaná.`);
+    });
+  });
+}
+
 function openItemModal(item) {
   const isEdit = Boolean(item);
+  const cat = isEdit ? item.category : 'hranoly';
   document.getElementById('modal-item-title').textContent = isEdit ? 'Upraviť položku' : 'Pridať materiál do garáže';
   document.getElementById('field-id').value = isEdit ? item.id : '';
-  document.getElementById('field-category').value = isEdit ? item.category : 'hranoly';
+  document.getElementById('field-category').value = cat;
   document.getElementById('field-title').value = isEdit ? item.title : '';
   document.getElementById('field-material').value = isEdit ? item.material : '';
   document.getElementById('field-condition').value = isEdit ? item.condition || 'unused' : 'unused';
@@ -958,6 +1146,17 @@ function openItemModal(item) {
   renderFormPhotoPreviews();
   renderShapePicker(isEdit ? item.shape : 'square_beam');
   updateShapeDimensionFields();
+  renderTemplatePresets(cat);
+  if (!isEdit) {
+    setTitleAutoMode(true);
+    syncAutoItemTitle(true);
+  } else {
+    const autoT = buildAutoMaterialTitle(readTitleSnapshot());
+    setTitleAutoMode(!item.title || item.title.trim() === autoT);
+  }
+  syncAllQuickChips();
+  document.getElementById('btn-duplicate-item')?.classList.toggle('hidden', !isEdit);
+  dismissMobileKeyboard();
   openModal('modal-item');
 }
 
@@ -1596,7 +1795,67 @@ function bindEvents() {
     renderAll();
   });
 
-  // Dimension sync
+  // Dimension sync + Balík A presets, auto-title & duplicate
+  fillQuickChips('material-quick-chips', 'field-material', ['Smrek', 'Borovica', 'Dub', 'OSB 3', 'Preglejka breza', 'Oceľ', 'Hliník'], () => {
+    syncAutoItemTitle();
+  });
+  fillQuickChips('width-quick-chips', 'field-width', WIDTH_PRESETS, () => {
+    if (document.getElementById('field-shape').value === 'square_beam') {
+      const hInput = document.getElementById('field-height');
+      if (!hInput.dataset.touched) {
+        hInput.value = document.getElementById('field-width').value;
+        syncQuickChipActive('height-quick-chips', 'field-height');
+      }
+    }
+    updateLiveDimPreview();
+    syncAutoItemTitle();
+  });
+  fillQuickChips('height-quick-chips', 'field-height', HEIGHT_PRESETS, () => {
+    document.getElementById('field-height').dataset.touched = '1';
+    updateLiveDimPreview();
+    syncAutoItemTitle();
+  });
+  fillQuickChips('length-quick-chips', 'field-length', LENGTH_PRESETS, () => {
+    updateLiveDimPreview();
+    syncAutoItemTitle();
+  });
+  fillQuickChips('qty-quick-chips', 'field-qty', QTY_PRESETS);
+
+  document.getElementById('field-category').addEventListener('change', (e) => {
+    renderTemplatePresets(e.target.value);
+    syncAutoItemTitle();
+  });
+  document.getElementById('field-material').addEventListener('input', () => {
+    syncQuickChipActive('material-quick-chips', 'field-material');
+    syncAutoItemTitle();
+  });
+  document.getElementById('field-qty').addEventListener('input', () => {
+    syncQuickChipActive('qty-quick-chips', 'field-qty');
+  });
+  document.getElementById('field-title').addEventListener('input', () => {
+    const val = document.getElementById('field-title').value.trim();
+    if (!val) {
+      setTitleAutoMode(true);
+    } else {
+      const autoT = buildAutoMaterialTitle(readTitleSnapshot());
+      setTitleAutoMode(val === autoT);
+    }
+  });
+  document.getElementById('btn-auto-title')?.addEventListener('click', () => {
+    setTitleAutoMode(true);
+    syncAutoItemTitle(true);
+    dismissMobileKeyboard();
+  });
+  document.getElementById('btn-duplicate-item')?.addEventListener('click', () => {
+    document.getElementById('field-id').value = '';
+    document.getElementById('modal-item-title').textContent = 'Nová položka (kópia)';
+    document.getElementById('btn-duplicate-item').classList.add('hidden');
+    dismissMobileKeyboard();
+    const lenEl = document.getElementById('field-length');
+    if (lenEl) lenEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast('Kópia pripravená — uprav napr. dĺžku či počet a klikni Uložiť.');
+  });
+
   ['field-width', 'field-height', 'field-wall', 'field-length'].forEach((id) => {
     document.getElementById(id).addEventListener('input', () => {
       if (id === 'field-height') {
@@ -1609,6 +1868,8 @@ function bindEvents() {
         }
       }
       updateLiveDimPreview();
+      syncAllQuickChips();
+      syncAutoItemTitle();
     });
   });
 

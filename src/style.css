@@ -1177,6 +1177,100 @@ table.inv-table tbody tr:hover {
   max-width: 340px;
 }
 
+/* Presets & Active Filter Chips (Balík A) */
+.preset-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preset-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preset-row-inline {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 5px;
+  margin-top: 5px;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.preset-row-inline::-webkit-scrollbar { display: none; }
+.preset-chip {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.preset-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.preset-chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.active-filters-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(154, 74, 18, 0.35);
+  background: rgba(154, 74, 18, 0.08);
+  color: var(--primary);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.active-filter-chip:hover {
+  background: rgba(154, 74, 18, 0.16);
+}
+.active-filter-clear {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  margin-left: 4px;
+}
+
 /* Responsive */
 @media (max-width: 960px) {
   .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

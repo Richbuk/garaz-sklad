@@ -43,6 +43,93 @@ export const DEFAULT_LOCATIONS = [
   'Vonkajší prístrešok'
 ];
 
+export const WIDTH_PRESETS = [20, 30, 40, 50, 60, 80, 100, 120, 150, 200];
+export const HEIGHT_PRESETS = [12, 18, 24, 30, 40, 50, 60, 80, 100];
+export const LENGTH_PRESETS = [50, 100, 120, 150, 200, 240, 250, 300, 400];
+export const QTY_PRESETS = [1, 2, 3, 4, 5, 10, 20];
+
+export const GARAGE_TEMPLATES = {
+  hranoly: [
+    { label: 'KVH 100×100', shape: 'square_beam', material: 'Smrek', widthMm: 100, heightMm: 100, lengthCm: 240, condition: 'unused' },
+    { label: 'Hranol 80×80', shape: 'square_beam', material: 'Smrek', widthMm: 80, heightMm: 80, lengthCm: 200, condition: 'unused' },
+    { label: 'Lata 50×30', shape: 'rect_beam', material: 'Smrek', widthMm: 50, heightMm: 30, lengthCm: 200, condition: 'unused' },
+    { label: 'Hranol 60×40', shape: 'rect_beam', material: 'Smrek', widthMm: 60, heightMm: 40, lengthCm: 250, condition: 'unused' },
+    { label: 'Krokva 120×80', shape: 'rect_beam', material: 'Smrek', widthMm: 120, heightMm: 80, lengthCm: 300, condition: 'unused' }
+  ],
+  dosky: [
+    { label: 'Doska 120×24', shape: 'board', material: 'Smrek', widthMm: 120, heightMm: 24, lengthCm: 200, condition: 'unused' },
+    { label: 'Doska 150×25', shape: 'board', material: 'Smrek', widthMm: 150, heightMm: 25, lengthCm: 250, condition: 'unused' },
+    { label: 'Dubová fošňa 200×40', shape: 'board', material: 'Dub', widthMm: 200, heightMm: 40, lengthCm: 200, condition: 'unused' },
+    { label: 'Terasa smrekovec', shape: 'board', material: 'Smrekovec', widthMm: 140, heightMm: 27, lengthCm: 200, condition: 'unused' },
+    { label: 'Odrezok dosky', shape: 'board', material: 'Smrek', widthMm: 100, heightMm: 24, lengthCm: 80, condition: 'offcut' }
+  ],
+  profily: [
+    { label: 'Jäkl 40×40×2', shape: 'hollow_box', material: 'Oceľ', widthMm: 40, heightMm: 40, wallMm: 2, lengthCm: 200, condition: 'unused' },
+    { label: 'Jäkl 30×30×2', shape: 'hollow_box', material: 'Oceľ', widthMm: 30, heightMm: 30, wallMm: 2, lengthCm: 200, condition: 'unused' },
+    { label: 'L-profil Al 30×30', shape: 'l_profile', material: 'Hliník', widthMm: 30, heightMm: 30, wallMm: 2, lengthCm: 200, condition: 'unused' },
+    { label: 'U-profil oceľ 40×20', shape: 'u_profile', material: 'Oceľ', widthMm: 40, heightMm: 20, wallMm: 2, lengthCm: 200, condition: 'unused' },
+    { label: 'T-profil 30×30', shape: 't_profile', material: 'Hliník', widthMm: 30, heightMm: 30, wallMm: 2, lengthCm: 100, condition: 'unused' }
+  ],
+  platne: [
+    { label: 'OSB 3 18 mm', shape: 'sheet', material: 'OSB 3', widthMm: 625, heightMm: 18, lengthCm: 250, condition: 'unused' },
+    { label: 'OSB 3 12 mm', shape: 'sheet', material: 'OSB 3', widthMm: 625, heightMm: 12, lengthCm: 250, condition: 'unused' },
+    { label: 'Preglejka 18 mm', shape: 'sheet', material: 'Preglejka breza', widthMm: 600, heightMm: 18, lengthCm: 120, condition: 'unused' },
+    { label: 'MDF 16 mm', shape: 'sheet', material: 'MDF', widthMm: 600, heightMm: 16, lengthCm: 120, condition: 'unused' }
+  ],
+  gulatina: [
+    { label: 'Guľatina Ø 40', shape: 'round', material: 'Buk', widthMm: 40, lengthCm: 100, condition: 'unused' },
+    { label: 'Rúrka oceľ Ø 25×2', shape: 'round', material: 'Oceľ', widthMm: 25, wallMm: 2, lengthCm: 200, condition: 'unused' },
+    { label: 'Rúrka Al Ø 20×1,5', shape: 'round', material: 'Hliník', widthMm: 20, wallMm: 1.5, lengthCm: 100, condition: 'unused' }
+  ],
+  ostatne: [
+    { label: 'Odrezok mix', shape: 'other', material: 'Smrek', widthMm: 100, heightMm: 20, lengthCm: 50, condition: 'offcut' },
+    { label: 'PVC lišta', shape: 'l_profile', material: 'PVC / Plast', widthMm: 25, heightMm: 25, wallMm: 2, lengthCm: 200, condition: 'unused' }
+  ]
+};
+
+export function stripDiacritics(str) {
+  return String(str ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function buildAutoMaterialTitle(data = {}) {
+  const shapeInfo = getShapeInfo(data.shape);
+  const catBase = {
+    hranoly: 'Hranol',
+    dosky: 'Doska',
+    profily: shapeInfo.short || 'Profil',
+    platne: 'Platňa',
+    gulatina: data.shape === 'round' ? 'Guľatina / rúrka' : 'Tyč',
+    ostatne: 'Materiál'
+  }[data.category] || 'Materiál';
+
+  const parts = [catBase];
+  if (data.material && String(data.material).trim()) {
+    parts.push(String(data.material).trim());
+  }
+  const dims = [];
+  const w = Number(data.widthMm);
+  const h = Number(data.heightMm);
+  const wall = Number(data.wallMm);
+  if (Number.isFinite(w) && w > 0) {
+    if (data.shape === 'round') {
+      dims.push(wall > 0 ? `Ø${formatNum(w)}×${formatNum(wall)}` : `Ø${formatNum(w)}`);
+    } else if (shapeInfo.hasHeight && Number.isFinite(h) && h > 0) {
+      dims.push(wall > 0 ? `${formatNum(w)}×${formatNum(h)}×${formatNum(wall)}` : `${formatNum(w)}×${formatNum(h)}`);
+    } else {
+      dims.push(`${formatNum(w)} mm`);
+    }
+  }
+  if (dims.length) parts.push(`${dims[0]}${dims[0].includes('mm') ? '' : ' mm'}`);
+  const len = Number(data.lengthCm);
+  if (Number.isFinite(len) && len > 0) {
+    parts.push(`${formatNum(len)} cm`);
+  }
+  return parts.join(' ').trim();
+}
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
