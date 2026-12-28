@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/src/style.css?v=1.2.0" />
+  <link rel="stylesheet" href="/src/style.css?v=1.3.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -105,6 +105,7 @@
             <button id="view-cards" type="button" role="tab" aria-selected="true" class="seg-btn active">Karty</button>
             <button id="view-locations" type="button" role="tab" aria-selected="false" class="seg-btn">Podľa miest</button>
             <button id="view-table" type="button" role="tab" aria-selected="false" class="seg-btn">Tabuľka</button>
+            <button id="view-catalog" type="button" role="tab" aria-selected="false" class="seg-btn">Katalóg</button>
           </div>
         </div>
       </div>
@@ -184,7 +185,7 @@
 
     <footer class="app-footer no-print">
       <span>Garáž — Evidencia materiálu</span>
-      <span class="dim-num">v1.2.0</span>
+      <span class="dim-num">v1.3.0</span>
     </footer>
   </div>
 
@@ -422,8 +423,90 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+  <!-- MODAL: Catalog Template Editor -->
+  <div id="modal-catalog-template" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-tpl-title">
+    <div class="modal-sheet modal-lg">
+      <div class="modal-header">
+        <h2 id="modal-tpl-title">Upraviť šablónu</h2>
+        <button type="button" data-close-modal="modal-catalog-template" class="icon-btn" aria-label="Zavrieť">✕</button>
+      </div>
+      <form id="catalog-tpl-form" class="modal-body form-stack">
+        <input type="hidden" id="tpl-field-id" />
+        <input type="hidden" id="tpl-field-photo" />
+
+        <div class="tpl-modal-photo-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:13px">Fotografia šablóny</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button id="btn-tpl-camera" type="button" class="btn btn-primary btn-sm">Odfotiť</button>
+              <button id="btn-tpl-gallery" type="button" class="btn btn-secondary btn-sm">Galéria</button>
+              <button id="btn-tpl-clear-photo" type="button" class="btn btn-secondary btn-sm hidden">Odstrániť fotku</button>
+            </div>
+          </div>
+          <div id="tpl-photo-preview-wrap" class="hidden" style="display:flex;align-items:center;gap:10px">
+            <img id="tpl-photo-preview-img" src="" alt="Fotografia šablóny" class="tpl-modal-preview" />
+            <span class="helper-text">Táto fotka sa priradí pri výbere šablóny a pri synchronizácii do položiek bez fotky.</span>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="tpl-field-category">Druh *</label>
+            <select id="tpl-field-category" required class="input"></select>
+          </div>
+          <div class="field">
+            <label for="tpl-field-label">Názov šablóny *</label>
+            <input id="tpl-field-label" type="text" required maxlength="80" placeholder="napr. KVH 100×100" class="input" />
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label for="tpl-field-shape">Tvar / prierez</label>
+            <select id="tpl-field-shape" class="input"></select>
+          </div>
+          <div class="field">
+            <label for="tpl-field-material">Materiál / drevina</label>
+            <input id="tpl-field-material" type="text" list="materials-datalist" maxlength="80" class="input" />
+          </div>
+          <div class="field">
+            <label for="tpl-field-condition">Stav</label>
+            <select id="tpl-field-condition" class="input"></select>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="field">
+            <label for="tpl-field-width">Šírka / Ø (mm)</label>
+            <input id="tpl-field-width" type="number" min="0" max="10000" step="any" class="input dim-num" />
+          </div>
+          <div class="field">
+            <label for="tpl-field-height">Výška / hr. (mm)</label>
+            <input id="tpl-field-height" type="number" min="0" max="10000" step="any" class="input dim-num" />
+          </div>
+          <div class="field">
+            <label for="tpl-field-wall">Stena (mm)</label>
+            <input id="tpl-field-wall" type="number" min="0" max="500" step="any" class="input dim-num" />
+          </div>
+          <div class="field">
+            <label for="tpl-field-length">Dĺžka (cm)</label>
+            <input id="tpl-field-length" type="number" min="0" max="5000" step="any" class="input dim-num" />
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" data-close-modal="modal-catalog-template" class="btn btn-secondary">Zrušiť</button>
+          <button type="submit" class="btn btn-primary">Uložiť šablónu</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <input id="catalog-photo-camera" type="file" accept="image/*" capture="environment" class="hidden" />
+  <input id="catalog-photo-gallery" type="file" accept="image/*" class="hidden" />
+
   <div id="print-sheet" class="print-only" aria-hidden="true"></div>
 
-  <script type="module" src="/src/main.js?v=1.2.0"></script>
+  <script type="module" src="/src/main.js?v=1.3.0"></script>
 </body>
 </html>
