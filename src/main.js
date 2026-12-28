@@ -46,14 +46,14 @@ import {
   stripDiacritics,
   technicalPreviewHtml,
   WIDTH_PRESETS
-} from './schema.js?v=1.3.0';
+} from './schema.js?v=1.3.1';
 import {
   CATALOG_SECTIONS,
   findMatchingTemplateForMaterial,
   getListSectionMeta,
   getMergedList,
   mergeCatalogTemplates
-} from './catalog.js?v=1.3.0';
+} from './catalog.js?v=1.3.1';
 
 const { redirected, standaloneUrl } = normalizeLocalhostUrl();
 
@@ -1365,6 +1365,7 @@ function openCatalogTemplateModal(tpl = null, defaultCategory = 'hranoly') {
   document.getElementById('tpl-field-wall').value = tpl?.wallMm ?? '';
   document.getElementById('tpl-field-length').value = tpl?.lengthCm ?? '';
   updateTplModalPhotoPreview(tpl?.photo || '');
+  document.getElementById('btn-tpl-duplicate')?.classList.toggle('hidden', !tpl);
   dismissMobileKeyboard();
   openModal('modal-catalog-template');
 }
@@ -2298,6 +2299,17 @@ function bindEvents() {
   });
   document.getElementById('btn-tpl-clear-photo')?.addEventListener('click', () => {
     updateTplModalPhotoPreview('');
+  });
+  document.getElementById('btn-tpl-duplicate')?.addEventListener('click', () => {
+    document.getElementById('tpl-field-id').value = '';
+    document.getElementById('modal-tpl-title').textContent = 'Nová šablóna (kópia)';
+    const labelEl = document.getElementById('tpl-field-label');
+    if (labelEl && labelEl.value.trim() && !labelEl.value.trim().endsWith('(kópia)')) {
+      labelEl.value = `${labelEl.value.trim()} (kópia)`;
+    }
+    document.getElementById('btn-tpl-duplicate').classList.add('hidden');
+    dismissMobileKeyboard();
+    showToast('Kópia šablóny pripravená — uprav parametre a klikni Uložiť šablónu.');
   });
   document.getElementById('tpl-photo-preview-img')?.addEventListener('click', () => {
     const src = document.getElementById('tpl-field-photo')?.value || '';
